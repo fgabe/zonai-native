@@ -16,6 +16,7 @@
 #include "nvn_api.h"
 #include "nvn_pool_index.h"
 #include "platform/platform.h"
+void vk_mem_note_buffer(uint64_t addr, uint64_t size);   // vk_memory.c: partial-mirror census
 
 #define DEV_MAGIC MAGIC('D', 'E', 'V', 0)
 #define QUEUE_MAGIC MAGIC('Q', 'U', 'E', 'U')
@@ -427,6 +428,7 @@ NVN_API(nvnBufferInitialize) {
         return;
     }
     *o = (buf_t){BUF_MAGIC, s->pool, s->off, s->size};
+    if (s->pool->mem) vk_mem_note_buffer((uintptr_t)s->pool->mem + (uint64_t)s->off, s->size);
     ret_x(c, 1);
 }
 // void nvnBufferFinalize(NVNbuffer *b)
