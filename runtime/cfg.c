@@ -138,7 +138,7 @@ static const CfgMeta metas[] = {
     {"DEVICE_PROFILE", "auto", "auto|desktop|deck", RESTART},
     // Game
 #if RT_TARGET_HWAOI
-    {"FPS_LIMIT", "60", "30|60|90|120", LIVE},
+    {"FPS_LIMIT", "60", "30|60|90|120|144|165|240", LIVE},
 #else
     {"FPS_LIMIT", "60", "30|40|45|60|90|120|144|display", LIVE},
 #endif

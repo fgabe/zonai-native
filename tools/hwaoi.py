@@ -426,7 +426,7 @@ def build_parser():
     launch.add_argument("--scene-sharpness", type=scene_sharpness, help="experimental 3D sharpening strength 0..100, or game for original parameters (default)")
     launch.add_argument("--experimental-rate-control", action="store_true", help="opt-in unqualified 30/60/90/120 presentation-rate experiments")
     launch.add_argument("--resolution", choices=("1280x720", "1920x1080", "2560x1440", "3840x2160"), help="native game resolution; non-1080p modes remain experimental; requires display-settings generation")
-    launch.add_argument("--fps", choices=("30", "60", "90", "120"), help="presentation target; 90/120 remain experimental")
+    launch.add_argument("--fps", choices=("30", "60", "90", "120", "144", "165", "240"), help="presentation target; 90/120 remain experimental")
     launch.add_argument("--input-script", type=Path, help="opt-in startup diagnostic script under work/reports")
     launch.add_argument("--profile-dir", type=Path, default=ROOT / "work/saves/hwaoi196608", help="local save profile under work/saves")
     launch.add_argument("--pipe-sync", action="store_true",

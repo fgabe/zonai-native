@@ -101,15 +101,15 @@ static void rt_log(const char *fmt,...){(void)fmt;}
 ''' + policy + r'''
 int main(int argc,char **argv){
  assert(argc==2);win_t window={2};
- if(!strcmp(argv[1],"bad")){experiment=1;value="144";(void)present_period(&window);return 1;}
+ if(!strcmp(argv[1],"bad")){experiment=1;value="145";(void)present_period(&window);return 1;}
  for(int i=-1;i<=4;i++){window.interval=i;uint64_t game=(uint64_t)(i>0?i:1)*1000000000/60;
   assert(present_period(&window)==(game>16666667?game:16666667));}
  realtime=1;window.interval=1;assert(present_period(&window)==16666667); // no borrowed TotK step
  value="30";assert(present_period(&window)==33333333);
  value="120";assert(present_period(&window)==16666666); // unqualified high rates stay bounded
  experiment=1;
- const char *rates[]={"30","60","90","120"};uint64_t periods[]={33333333,16666667,11111111,8333333};
- for(int i=0;i<4;i++){value=rates[i];assert(present_period(&window)==periods[i]);}
+ const char *rates[]={"30","60","90","120","144","165","240"};uint64_t periods[]={33333333,16666667,11111111,8333333,6944444,6060606,4166667};
+ for(int i=0;i<7;i++){value=rates[i];assert(present_period(&window)==periods[i]);}
  experiment=0;native_rate=1;value="120";assert(present_period(&window)==8333333);
  value=NULL;assert(present_period(&window)==16666667);return 0;
 }
@@ -132,11 +132,11 @@ int main(int argc,char **argv){
 #include "hwaoi_rate.h"
 int main(void){
  uint64_t out=0;
- const char *rates[]={"30","60","90","120"};
- const uint64_t periods[]={33333333,16666667,11111111,8333333};
- for(int i=0;i<4;i++){assert(hwaoi_rate_period(rates[i],&out));assert(out==periods[i]);}
+ const char *rates[]={"30","60","90","120","144","165","240"};
+ const uint64_t periods[]={33333333,16666667,11111111,8333333,6944444,6060606,4166667};
+ for(int i=0;i<7;i++){assert(hwaoi_rate_period(rates[i],&out));assert(out==periods[i]);}
  assert(hwaoi_rate_period(NULL,&out) && out==periods[1]);
- const char *bad[]={"0","-60","75","90fps","120.0","144","display","999999999999999999999999999999"};
+ const char *bad[]={"0","-60","75","90fps","120.0","145","200","display","999999999999999999999999999999"};
  for(unsigned i=0;i<sizeof bad/sizeof *bad;i++){out=42;assert(!hwaoi_rate_period(bad[i],&out));assert(out==42);}
  puts("rate period checks passed");return 0;
 }

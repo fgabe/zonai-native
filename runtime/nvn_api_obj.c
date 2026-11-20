@@ -902,7 +902,7 @@ static uint64_t present_period(const win_t *o) {
         uint64_t period;
         const char *value = cfg_value("TOTK_FPS_LIMIT");
         if (!hwaoi_rate_period(value, &period))
-            rt_fatal("HWAoI requires FPS_LIMIT 30, 60, 90 or 120");
+            rt_fatal("HWAoI requires FPS_LIMIT 30, 60, 90, 120, 144, 165 or 240");
         int experimental = period < 1000000000ull / 60;
         static volatile int64_t previous;
         if ((uint64_t)plat_xchg64(&previous, (int64_t)period) != period) {

@@ -17,7 +17,8 @@ export HWAOI_GSV_LOCAL_FRAME_POLICY=1 HWAOI_NATIVE_INFLATE=${HWAOI_NATIVE_INFLAT
 export HWAOI_POOL_BACKPRESSURE=1 HWAOI_POOL_DIAG=0 HWAOI_CORE_STALL_DIAG=0
 export HWAOI_IR_BANKS=1 HWAOI_XLATE=$GAME/xlate-managed-irbanks/totk_xlate
 export HWAOI_PIPE_SYNC=0 HWAOI_PIPE_SKIP=strict HWAOI_PIPE_PREBUILD=1
-export HWAOI_FPS_LIMIT=${HWAOI_FPS_LIMIT:-60}
+# No HWAOI_FPS_LIMIT default here: an environment value locks the in-game frame-rate setting. hwaoi.ini or the menu
+# sets it (60 unless chosen); HWAOI_FPS_LIMIT=120 play.sh still overrides for one run.
 # XWayland by default: on NVIDIA + Wayland, changing the window size or resolution from the menu ended the game with
 # "wp_linux_drm_syncobj_surface_v1: error 3: Missing buffer". SDL_VIDEODRIVER=wayland goes back to native Wayland.
 export SDL_VIDEODRIVER=${SDL_VIDEODRIVER:-x11}

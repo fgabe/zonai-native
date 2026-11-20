@@ -131,7 +131,10 @@ static int limit_parse(void) {
         if (!strcmp(e, "60")) return 60;
         if (!strcmp(e, "90")) return 90;
         if (!strcmp(e, "120")) return 120;
-        rt_fatal("frame rate: HWAoI FPS_LIMIT must be 30, 60, 90 or 120");
+        if (!strcmp(e, "144")) return 144;
+        if (!strcmp(e, "165")) return 165;
+        if (!strcmp(e, "240")) return 240;
+        rt_fatal("frame rate: HWAoI FPS_LIMIT must be 30, 60, 90, 120, 144, 165 or 240");
     }
     if (!strcmp(e, "display")) return 0;
     char *end;
