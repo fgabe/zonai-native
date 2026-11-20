@@ -59,6 +59,7 @@ typedef struct Tex {
     uint8_t *snap;                // a texture that fills no page: its storage bytes when the GPU write was recorded
     uint32_t wt_n;                // WriteTexels into the storage since the last upload
     struct Tex *rel_prev, *rel_next;   // while released: the list of released entries, oldest first
+    uint64_t rel_bytes;                // while released: its own memory's size, counted in released_bytes
 } Tex;
 
 // A slot keeps what vk_texture_by_id resolved for it, so a draw binding skips the key lookup and the address chain: the
@@ -90,6 +91,7 @@ static nvn_hmap descriptors = {.klen = sizeof(VkDescKey)};
 static nvn_hmap samplers = {.klen = sizeof(samp_par)};
 static int nreleased;
 static Tex *rel_head, *rel_tail;   // released entries in release order (sweep_released drops from the head)
+static uint64_t released_bytes;    // own memory of released entries (sweep_pressure's cap)
 static uint64_t n_uploads, n_reuploads;
 // Re-uploads since the last perf line (tex_lock): all, and those of textures a WriteTexels wrote since their last upload.
 static uint64_t ru_n, ru_bytes, ru_ns, ru_wt_n, ru_wt_bytes, ru_wt_ns;
@@ -527,7 +529,7 @@ static void destroy_tex(Tex *e) {
         for (Tex *p = head; p; p = p->next_at)
             if (p->next_at == e) { p->next_at = e->next_at; break; }
     }
-    if (e->released) nreleased--, rel_unlink(e);
+    if (e->released) nreleased--, released_bytes -= e->rel_bytes, rel_unlink(e);
     vk_exec_image_gone(e->pub.image);
     vk_defer_image(e->pub.image, e->alloc);
     free(e->snap);
@@ -550,8 +552,12 @@ static void sweep_released(void) {
 // that come back intact are dropped: mirrored ones the GPU never wrote, re-uploaded from their storage. A render target
 // lives only in its image; dropping it brought the texture back empty (black flashes in a Depths boss fight, ~170
 // "left uninitialised" aliases a minute).
+// TOTK_TEX_RELEASED_MB (default 256; 0 = no cap) drops the same entries, the same way, while released entries hold
+// more own memory than that, whatever the pressure: on an 8 GiB card HWAoI kept 1239 of them (709 MiB) at 65% of
+// the budget, below the pressure line, VRAM the rest of the desktop and a 1440p scene can use.
 #define PRESSURE_STEP 32
 static int vram_pressure = -1;
+static uint64_t released_cap;
 static uint64_t n_pressure_drops;
 
 static void sweep_pressure(void) {   // tex_lock held
@@ -559,18 +565,27 @@ static void sweep_pressure(void) {   // tex_lock held
         const char *s = cfg_get("TOTK_TEX_VRAM_PRESSURE");
         vram_pressure = s && *s ? atoi(s) : 90;
         if (vram_pressure < 0 || vram_pressure > 100) vram_pressure = 90;
-        rt_log("vk: released textures under VRAM pressure: %s%d%%", vram_pressure ? "dropped above " : "off", vram_pressure);
+        const char *m = cfg_get("TOTK_TEX_RELEASED_MB");
+        long mb = m && *m ? atol(m) : 256;
+        released_cap = mb > 0 ? (uint64_t)mb << 20 : 0;
+        rt_log("vk: released textures under VRAM pressure: %s%d%%; their own memory capped at %llu MiB%s",
+               vram_pressure ? "dropped above " : "off", vram_pressure, (unsigned long long)(released_cap >> 20),
+               released_cap ? " (TOTK_TEX_RELEASED_MB)" : " (no cap)");
     }
-    if (!vram_pressure || !rel_head || submit_epoch & 7) return;   // the budget query every 8 submits
-    uint64_t used, budget;
-    int exact;
-    if (!vk_mem_vram(&used, &budget, &exact) || used <= budget / 100 * (uint64_t)vram_pressure) return;
+    if (!rel_head || submit_epoch & 7) return;   // every 8 submits
+    int over_cap = released_cap && released_bytes > released_cap;
+    if (!over_cap) {
+        uint64_t used, budget;
+        int exact;
+        if (!vram_pressure || !vk_mem_vram(&used, &budget, &exact) || used <= budget / 100 * (uint64_t)vram_pressure) return;
+    }
     int dropped = 0;
     for (Tex *e = rel_head, *next; e && dropped < PRESSURE_STEP; e = next) {
         next = e->rel_next;
         if (!e->pub.mirrored || e->pub.gpu_owned || e->gpu_dirty) continue;
         destroy_tex(e);
         dropped++, n_pressure_drops++;
+        if (over_cap && released_bytes <= released_cap) break;
     }
 }
 
@@ -935,7 +950,7 @@ static Tex *entry_of(const tex_t *t) {
         nvn_hm_put(&by_key, &k, e);
         tex_gen_bump(k.addr);
     }
-    if (e->released) e->released = 0, nreleased--, rel_unlink(e), tex_gen_bump(k.addr);
+    if (e->released) e->released = 0, nreleased--, released_bytes -= e->rel_bytes, rel_unlink(e), tex_gen_bump(k.addr);
     e->t = *t;
     return e;
 }
@@ -1015,6 +1030,13 @@ void vk_texture_release(const tex_t *t) {
     if (e && !e->released) {
         e->released = 1;
         nreleased++;
+        e->rel_bytes = 0;
+        if (e->alloc) {
+            VmaAllocationInfo ai;
+            vmaGetAllocationInfo(vk_ctx()->vma, e->alloc, &ai);
+            e->rel_bytes = ai.size;
+        }
+        released_bytes += e->rel_bytes;
         rel_append(e);
         tex_gen_bump(k.addr);
         sweep_released();
