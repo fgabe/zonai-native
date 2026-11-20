@@ -1,4 +1,29 @@
-# Live bring-up ledger — 2026-11-06
+# Live bring-up ledger — 2026-11-21
+
+## November 20–21: Linux play testing on an 8 GiB card, upstream merge, VRAM
+
+Tested on Arch Linux, RTX 3070 Ti (8 GiB), 2560x1440 240 Hz monitor.
+
+- Fixed a fatal after ~2 h of play, "unsupported sampled view reinterpretation" (BC1 and BC7 sRGB views over a live
+  BC3 image): a released texture slot followed any live image at its storage. `slot_can_follow` (vk_texture.c)
+  requires the slot's VkFormat or its mutable sRGB/linear twin for compressed slots and slots with a view format.
+  Likely also the garbled character portraits and item icons in menus.
+- Merged upstream (Alano6678/hwaoi-recomp origin/main, 30 commits: 1440p/4K UI canvas, texture pool scaling,
+  FSR/SMAA/HDR10). Conflicts: Linux audio (took upstream's, which contained the local change plus a device-rate
+  fix), cfg.c, vk_exec_draw.c, README.
+- VRAM: the mirror of the 4655 MiB texture pool (5306 MiB at 1440p) filled the card within minutes and the NVIDIA
+  driver failed after ~2 h (NV_ERR_NO_MEMORY; other desktop apps crashed with it). `memory=import` avoided that at
+  ~35 fps (its shadow copies ran at ~0.5 GB/s against ~12 GB/s). Now: sparse mirrors back an NVN buffer when a
+  binding first uses it (`TOTK_MIRROR_SPARSE=0` restores whole mirrors), and released textures are capped at 256 MiB
+  (`TOTK_TEX_RELEASED_MB`). 1440p: 58–60 fps, mirror 404 MiB, VRAM 3.5–3.8 GiB after 15 min. A per-minute
+  `mem: vram frame` / `mem: mirror census` log stays on. `tests/hwaoi/test_sparse_mirror_ranges.py` covers the range
+  lookup; the GPU side was verified by play only.
+- Frame rate above 60: not possible without rewriting frame-counted systems (see `frame-generation.md`). The menu
+  accepts 144/165/240 for experiments with `TOTK_RATE_UNLOCK=1`; it is off by default. `tools/linux/play.sh` no
+  longer exports `HWAOI_FPS_LIMIT` (it locked the menu row).
+- Frame generation: step 1 of 3 in the tree; plan and inputs in `frame-generation.md`.
+- Install size: the NUP (with update and DLC) is 45.5 GB; 22 GB of it is 105 pre-rendered VP9 cutscenes. The
+  prepared cache (`work/game/romfs/cache.bin`) is 8.5 GB; the rest is read from the NUP.
 
 ## November 6: rendering, movie and bandwidth investigation
 

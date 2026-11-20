@@ -37,7 +37,12 @@ tools/linux/play.sh
 
 `play.sh` starts the game with the settings `tools/hwaoi.py launch` uses on Windows. Saves go to
 `work/saves/hwaoi196608`, each run's log to `work/logs/`. Variables set before the call win, for example
-`HWAOI_FPS_LIMIT=60 SDL_VIDEODRIVER=wayland tools/linux/play.sh`.
+`SDL_VIDEODRIVER=wayland tools/linux/play.sh`. A setting given in the environment is locked in the in-game menu, so
+the script sets no frame-rate limit: choose it in the menu (60 by default).
+
+On 8 GiB cards, keep the default memory mode (`auto`, a sparse VRAM mirror). `TOTK_MIRROR_SPARSE=0` (whole-pool
+mirror) fills such a card within minutes; `memory = import` fits but runs far slower (see `current-work.md`,
+November 20–21).
 
 ## Notes
 
