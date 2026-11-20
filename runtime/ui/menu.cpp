@@ -45,6 +45,9 @@ extern "C" {
 #include "ui_text.h"
 // host.h and vk.h pull in cpu.h, which is C only: the functions the menu needs from them, as declared there.
 void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+int vk_ffx_lib_present(void);   // vk_ffx.h
+void vk_ffx_fetch_async(void);  // vk_ffx_fetch.h
+int vk_ffx_fetch_state(void);
 void vk_queue_lock(void);
 void vk_queue_unlock(void);
 void res_sizes(unsigned out[2], unsigned scene[2]);
@@ -265,8 +268,8 @@ static int vk_up(const MenuTarget *t) {
     return 1;
 }
 
-// Roboto Medium (Latin, Cyrillic, dashes and quotes) at 26 px per 1080 lines, with the glyphs of the Japanese, Korean
-// and Chinese language names merged in from a system font when there is one (each language is named in its own script).
+// Roboto Medium at 26 px per 1080 lines. Merge CJK language names and the Simplified Chinese catalog's
+// glyphs from the corresponding system fonts.
 // Made again when the window height changes; the old texture goes after the queue is idle (CreateFontsTexture).
 static const ImWchar kRanges[] = {0x0020, 0x00FF, 0x0400, 0x052F, 0x2010, 0x2027, 0};
 static const struct { const char *lang; UiTextId name; } kCjk[] = {
@@ -335,6 +338,9 @@ static int fonts_up(float scale) {
         merged++;
         ImFontGlyphRangesBuilder b;
         b.AddText(ui_text_in("en", kCjk[i].name));
+        if (!strcmp(kCjk[i].lang, "zh-Hans"))
+            for (int id = UI_MENU_FIRST; id <= UI_MENU_LAST_ID; id++)
+                b.AddText(ui_text_in("zh-Hans", (UiTextId)id));
         b.BuildRanges(&ranges[i]);
         ImFontConfig mc;
         mc.MergeMode = true;
@@ -347,7 +353,7 @@ static int fonts_up(float scale) {
     fa->ClearInputData();   // the glyphs are in the texture: the font files and the pixels are not needed again
     fa->ClearTexData();
     for (uint8_t *d : data) free(d);
-    rt_log("menu: font atlas at %.1f px, language names from %d of %d system fonts", 26.0f * scale, merged, (int)N);
+    rt_log("menu: font atlas at %.1f px, merged %d of %d CJK system fonts", 26.0f * scale, merged, (int)N);
     g_font_scale = ok ? scale : 0;
     return ok;
 }
@@ -627,6 +633,48 @@ static void rows_color(void) {
     }
 }
 
+// HWAoI: one scaling selector over two keys: Off = UPSCALER bilinear, FSR 1 = UPSCALER fsr, FSR 4 = UPSCALER fsr plus
+// TEMPORAL fsr (vk_temporal.c; the window scaling stays FSR 1). TEMPORAL is read at start, so the row says "after
+// restart" once its value differs from the one the game started with.
+static bool fsr4_on(void) { return !strcmp(cfg_value("TOTK_TEMPORAL"), "fsr"); }
+
+static void row_scaling(void) {
+    static const UiTextId names[] = {UI_MENU_SCALE_OFF, UI_MENU_SCALE_FSR1, UI_MENU_UPSCALER_FSR4};
+    static const bool at_start = fsr4_on();
+#ifdef _WIN32
+    // Windows: the DLLs are downloaded from AMD's SDK repository when FSR 4 is picked (or at start, if it already is)
+    bool lib = true;
+    const char *note = vk_ffx_lib_present() ? nullptr : menu_text(UI_MENU_FFX_DOWNLOAD);
+#else
+    bool lib = vk_ffx_lib_present() != 0;
+    const char *note = lib ? nullptr : menu_text(UI_MENU_FFX_MISSING);
+#endif
+    int cur = fsr4_on() ? 2 : !strcmp(cfg_value("TOTK_UPSCALER"), "fsr") ? 1 : 0;
+    int pick = opt_select("TOTK_UPSCALER", UI_MENU_UPSCALER, names, 3, cur, UI_MENU_UPSCALER_FSR4_DESC, 1,
+                          lib ? -1 : 2, fsr4_on() != at_start, note);
+    if (pick < 0) return;
+    if (pick == 2 && !vk_ffx_lib_present()) vk_ffx_fetch_async();
+    cfg_set("TOTK_UPSCALER", pick == 0 ? "bilinear" : "fsr");
+    cfg_set("TOTK_TEMPORAL", pick == 2 ? "fsr" : "off");
+    opt_save_soon();
+}
+
+// HWAoI: the FSR 4 sub-rows, greyed out unless FSR 4 is selected.
+static void rows_fsr4(void) {
+    static const UiTextId q[] = {UI_MENU_FSR_Q_NATIVE, UI_MENU_FSR_Q_QUALITY, UI_MENU_FSR_Q_BALANCED,
+                                 UI_MENU_FSR_Q_PERFORMANCE};
+    if (!fsr4_on()) opt_disable_next(UI_MENU_NEEDS_FSR4);
+    opt_choice("TOTK_FSR_QUALITY", UI_MENU_FSR_QUALITY, q, 4, UI_MENU_FSR_QUALITY_DESC);
+    static const char *const fv[] = {"auto", "3.1"};
+    const char *fn[] = {menu_text(UI_MENU_FSR_V_AUTO), menu_text(UI_MENU_FSR_V_31)};
+    if (!fsr4_on()) opt_disable_next(UI_MENU_NEEDS_FSR4);
+    opt_choice_list("TOTK_FSR_VERSION", UI_MENU_FSR_VERSION, fv, fn, 2, UI_MENU_FSR_VERSION_DESC);
+    static const char *const sv[] = {"", "game", "0", "50", "100"};
+    const char *sn[] = {menu_text(UI_MENU_SCENE_SHARP_AUTO), menu_text(UI_MENU_SCENE_SHARP_GAME), "0 %", "50 %", "100 %"};
+    if (!fsr4_on()) opt_disable_next(UI_MENU_NEEDS_FSR4);
+    opt_choice_list("TOTK_SCENE_SHARPNESS", UI_MENU_SCENE_SHARP, sv, sn, 5, UI_MENU_SCENE_SHARP_DESC);
+}
+
 static void tab_screen(float scale) {
     opt_begin("##screen", scale);
     static const UiTextId fullscreen[] = {UI_MENU_WINDOWED, UI_MENU_FULLSCREEN_MODE};   // TOTK_FULLSCREEN 0, 1
@@ -640,13 +688,29 @@ static void tab_screen(float scale) {
     opt_group(UI_MENU_GRAPHICS);
     row_output_res();
     row_render_scale();
-    static const UiTextId up[] = {UI_MENU_UPSCALER_FSR, UI_MENU_UPSCALER_BILINEAR};
-    opt_choice("TOTK_UPSCALER", UI_MENU_UPSCALER, up, 2, UI_MENU_UPSCALER_DESC);
+    if (RT_TARGET_HWAOI) {
+        row_scaling();
+        rows_fsr4();
+    } else {
+        static const UiTextId up[] = {UI_MENU_UPSCALER_FSR, UI_MENU_UPSCALER_BILINEAR};
+        opt_choice("TOTK_UPSCALER", UI_MENU_UPSCALER, up, 2, UI_MENU_UPSCALER_DESC);
+    }
     opt_slider("TOTK_SHARPNESS", UI_MENU_SHARPNESS, 0, 100, UI_MENU_SHARPNESS_DESC, 5, "%.0f %%");
     static const UiTextId aspect[] = {UI_MENU_ASPECT_FIT, UI_MENU_ASPECT_STRETCH};
     opt_choice("TOTK_ASPECT", UI_MENU_ASPECT, aspect, 2, UI_MENU_ASPECT_DESC);
     opt_slider("TOTK_FOV", UI_MENU_FOV, 70, 140, UI_MENU_FOV_DESC, 5, "%.0f %%");
+    if (RT_TARGET_HWAOI) {   // SMAA on the present (vk_smaa.c)
+        static const UiTextId aa[] = {UI_MENU_AA_OFF, UI_MENU_AA_SMAA};
+        opt_choice("TOTK_ANTIALIASING", UI_MENU_AA, aa, 2, UI_MENU_AA_DESC);
+    }
     rows_color();
+    if (RT_TARGET_HWAOI) {   // HDR10 output (vk_hdr.c)
+        opt_group(UI_MENU_HDR_GROUP);
+        opt_toggle("TOTK_HDR", UI_MENU_HDR, UI_MENU_HDR_DESC);
+        opt_slider("TOTK_HDR_PEAK_NITS", UI_MENU_HDR_PEAK, 400, 10000, UI_MENU_HDR_PEAK_DESC, 50, "%.0f nits");
+        opt_slider("TOTK_HDR_GAME_NITS", UI_MENU_HDR_GAME, 80, 500, UI_MENU_HDR_GAME_DESC, 5, "%.0f nits");
+        opt_slider("TOTK_HDR_UI_NITS", UI_MENU_HDR_UI, 80, 500, UI_MENU_HDR_UI_DESC, 5, "%.0f nits");
+    }
     opt_end();
 }
 
@@ -667,7 +731,7 @@ static void tab_game(float scale) {
 
 static void tab_sound(float scale) {
     opt_begin("##sound", scale);
-    opt_slider("TOTK_VOLUME", UI_MENU_VOLUME, 0, 100, UI_MENU_VOLUME_DESC, 5, "%.0f %%");
+    opt_slider("TOTK_VOLUME", UI_MENU_VOLUME, 0, 200, UI_MENU_VOLUME_DESC, 5, "%.0f %%");
     opt_end();
 }
 
@@ -748,8 +812,10 @@ static void tab_controls(float scale) {
 
 static void tab_menu(float scale) {
     opt_begin("##menu", scale);
-    static const UiTextId langs[] = {UI_MENU_MENU_LANG_AUTO, UI_MENU_LANGNAME_EN, UI_MENU_LANGNAME_RU};
-    opt_choice("TOTK_MENU_LANG", UI_MENU_MENU_LANG, langs, 3, UI_MENU_MENU_LANG_DESC);
+    static const UiTextId langs[] = {
+        UI_MENU_MENU_LANG_AUTO, UI_MENU_LANGNAME_EN, UI_MENU_LANGNAME_RU, UI_MENU_LANGNAME_ZH_HANS,
+    };
+    opt_choice("TOTK_MENU_LANG", UI_MENU_MENU_LANG, langs, sizeof langs / sizeof *langs, UI_MENU_MENU_LANG_DESC);
     opt_end();
 }
 

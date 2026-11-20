@@ -23,6 +23,10 @@ HWAoI adaptation, runtime and renderer development, Windows compiler distributio
 
 Combat performance and QUADS batching, buffer-texture lighting, first-load stutter reduction, update and DLC support, two-player controls, and compiler/settings improvements. Their work is included through [#9](https://github.com/Alano6678/hwaoi-recomp/pull/9), [#10](https://github.com/Alano6678/hwaoi-recomp/pull/10), and [#11](https://github.com/Alano6678/hwaoi-recomp/pull/11).
 
+## Linux and audio contributor — [fgabe](https://github.com/fgabe)
+
+Linux x86-64 build scripts and documentation, modern libopus compatibility, and PipeWire/SDL audio queue fixes. Their work was contributed through [#15](https://github.com/Alano6678/hwaoi-recomp/pull/15).
+
 > [!NOTE]
 > Bring your own matching game files. No ROMs, keys, firmware, generated game code, shader payloads, game artwork or game-derived executables are distributed here. Recompilation happens locally on your PC.
 
@@ -157,7 +161,8 @@ The 30 / 60 / 90 / 120 FPS settings are available, both in the compiler (**Allow
 | ✅ | Lighting | Local lights (torches, crystals, caves) work: buffer textures are bound and fetched correctly. |
 | 🔧 | Rendering | Outdoor scenes, caves and combat render. Some reported crash scenes await retesting. |
 | 🧪 | 90 / 120 FPS | Selectable, but they speed up gameplay. Use 60 FPS plus frame generation. |
-| 🧪 | Native resolution presets | 720p, 1080p, 1440p and 4K render sizes are confirmed. Higher resolutions are unstable. |
+| 🧪 | Native resolution presets | 720p through 4K presets adjust the game canvas, and the 2D layer (menus, HUD, text) now fills 1440p/4K output. The texture pool grows above 1080p; higher resolutions are experimental. |
+| 🧪 | Optional graphics settings | SMAA, HDR10 output mapped from SDR, and AMD FSR temporal scaling can be enabled separately. Availability depends on the display, GPU, driver and FSR runtime. |
 | 🔧 | Playthrough coverage | Opening exploration and early combat only; later missions remain unverified. |
 
 ✅ working in the tested scope · 🔧 adaptation in progress · 🧪 experimental
@@ -216,6 +221,8 @@ When reporting a problem, include:
 - the runtime log
 
 Keep game files and keys out of reports.
+
+Thanks to [ripps818](https://github.com/ripps818) for the resolution and canvas fixes, SMAA, HDR10 output, FSR, and Linux improvements ([#22](https://github.com/Alano6678/hwaoi-recomp/pull/22) through [#26](https://github.com/Alano6678/hwaoi-recomp/pull/26)), and [PrimeWalkerVN](https://github.com/PrimeWalkerVN) for the recorder compatibility fix on affected AMD GPUs ([#20](https://github.com/Alano6678/hwaoi-recomp/pull/20)).
 
 ## License
 

@@ -38,6 +38,8 @@
 #include "game_target.h"
 #include "host.h"
 #include "hwaoi_display.h"
+#include "vk_ffx.h"
+#include "vk_ffx_fetch.h"
 
 #define BASE_W 1920
 #define BASE_H 1080
@@ -111,7 +113,7 @@ uint64_t res_heap_extra_bytes(void) {
         if (!hwaoi_display_dimensions(cfg_value("TOTK_OUTPUT_RES"), cfg_get("TOTK_SCENE_RES"), out, scene))
             rt_fatal("resolution: invalid HWAoI native output/diagnostic scene preset");
         if (!hwaoi_display_pool_plan(scene, cfg_get("TOTK_DISPLAY_POOL_TEST"), &child, &parent, &extra))
-            rt_fatal("resolution: DISPLAY_POOL_TEST must be 0, 1 or pool MiB in 4655..6144");
+            rt_fatal("resolution: DISPLAY_POOL_TEST must be 0, 1 or pool MiB in 4655..7680");
         return extra;
     }
     return ((res_heap_extra_kib() << 10) + 0x1fffff) & ~0x1fffffull;
@@ -218,6 +220,23 @@ void res_init(void) {
             const char *value = cfg_value("TOTK_OUTPUT_RES");
             if (!hwaoi_display_dimensions(value, cfg_get("TOTK_SCENE_RES"), size, scene))
                 rt_fatal("resolution: HWAoI OUTPUT_RES=%s unsupported; choose 1280x720, 1920x1080, 2560x1440 or 3840x2160", value);
+            // Temporal upscaling: the scene below the output by HWAOI_FSR_QUALITY, scaled back by FSR in place of the
+            // game's FSR 1 EASU (vk_temporal.c). An explicit SCENE_RES wins. The pool plan stays the output's
+            // (res_heap_extra_bytes), which a smaller scene never exceeds.
+            const char *quality = cfg_value("TOTK_FSR_QUALITY");
+            if (!cfg_get("TOTK_SCENE_RES") && !strcmp(cfg_value("TOTK_TEMPORAL"), "fsr") && strcmp(quality, "native")) {
+                if (!hwaoi_display_fsr_scene(size, quality, scene))
+                    rt_fatal("resolution: FSR_QUALITY=%s unsupported; choose native, quality, balanced or performance", quality);
+                if (!vk_ffx_lib_present()) vk_ffx_fetch_blocking();   // Windows: AMD's DLLs from the SDK repository
+                if (!vk_ffx_lib_present()) {
+                    scene[0] = size[0], scene[1] = size[1];
+                    rt_log("resolution: FSR_QUALITY=%s needs the FSR library next to the executable "
+                           "(Linux: tools/build_fsr4_vk.sh; Windows: downloaded automatically); the scene stays at the output size", quality);
+                } else {
+                    rt_log("resolution: FSR_QUALITY=%s: scene %ux%u for FSR to scale to %ux%u", quality, scene[0], scene[1],
+                           size[0], size[1]);
+                }
+            }
             const char *scale = cfg_value("TOTK_RENDER_SCALE");
             if (strcmp(scale, "game") && strcmp(scale, "100"))
                 rt_fatal("resolution: HWAoI native presets require RENDER_SCALE=100 or game");
@@ -236,11 +255,15 @@ void res_init(void) {
             uint64_t texture_pool, texture_parent, application_extra;
             const char *pool_test = cfg_get("TOTK_DISPLAY_POOL_TEST");
             if (!hwaoi_display_pool_plan(scene, pool_test, &texture_pool, &texture_parent, &application_extra))
-                rt_fatal("resolution: DISPLAY_POOL_TEST must be 0, 1 or pool MiB in 4655..6144");
+                rt_fatal("resolution: DISPLAY_POOL_TEST must be 0, 1 or pool MiB in 4655..7680");
             if (application_extra && mem_layout()->pool < (UINT64_C(9) << 30) + application_extra)
                 rt_fatal("resolution: enlarged native scene requires a larger application pool; remove the APP_POOL override");
             memcpy(page + 0x98, &texture_pool, sizeof texture_pool);
             memcpy(page + 0xa0, &texture_parent, sizeof texture_parent);
+            uint64_t canvas = pack(1920, 1080);   // set hwaoi_ui_canvas: the screen cameras frame the game's 2D canvas
+            memcpy(page + 0xa8, &canvas, sizeof canvas);
+            float canvas_scale = (float)size[0] / 1920.0f;   // canvas units to output pixels (2D primitive corners)
+            memcpy(page + 0xb8, &canvas_scale, sizeof canvas_scale);
             if (application_extra)
                 rt_log("resolution: experimental texture pool %llu MiB, matching parent %llu MiB plus bookkeeping",
                        (unsigned long long)(texture_pool >> 20), (unsigned long long)(texture_parent >> 20));

@@ -29,13 +29,30 @@ static inline int hwaoi_display_dimensions(const char *output, const char *scene
     return 1;
 }
 
-// The measured 4K scene exhausts the original pool. Keep the smaller presets'
-// original capacity; reserve matching application memory for the enlarged pool.
-// The diagnostic override can force either plan without changing game files.
+// The scene for the temporal upscaler (HWAOI_TEMPORAL=fsr, HWAOI_FSR_QUALITY): the output divided by 1.5 (quality),
+// 1.7 (balanced) or 2 (performance) on each side, rounded to even sizes (1920x1080: 1280x720, 1130x636, 960x540).
+// Smaller than the output, so the presets' texture pool plan covers it.
+static inline int hwaoi_display_fsr_scene(const unsigned out[2], const char *quality, unsigned scene[2]) {
+    unsigned tenths = !quality ? 0 : !strcmp(quality, "quality") ? 15 : !strcmp(quality, "balanced") ? 17
+                    : !strcmp(quality, "performance") ? 20 : 0;
+    if (!tenths) return 0;
+    for (int i = 0; i < 2; i++) scene[i] = 2 * ((out[i] * 10 + tenths) / (2 * tenths));
+    return 1;
+}
+
+// Keep the original pool through 1080p and grow it for larger presets.
+// Reserve matching application memory for any increase in pool capacity.
+// The diagnostic override can set the capacity without changing game files.
 static inline int hwaoi_display_pool_plan(const unsigned scene[2], const char *override,
                                           uint64_t *child, uint64_t *parent, uint64_t *application_extra) {
-    int large = scene[0] == 3840 && scene[1] == 2160;
-    uint64_t bytes = large ? UINT64_C(5632) << 20 : HWAOI_TEXTURE_POOL_BASE;
+    // The render targets scale with the scene's pixel count: 838 MiB more per extra 1080p worth of pixels (3840x2160 is
+    // 3 extra: 7169 MiB; 5632 MiB failed loading a stage and 6144 MiB was full after 15-20 minutes, when a movie's
+    // 2 MiB surface found 1 MiB free in 27 blocks). The pool is address space until used (resident memory does not
+    // grow); the ceiling is the guest heap window (memory.c HEAP_CAP 12 GiB, 9 GiB of it the base application pool).
+    uint64_t px = (uint64_t)scene[0] * scene[1], base_px = UINT64_C(1920) * 1080;
+    uint64_t bytes = HWAOI_TEXTURE_POOL_BASE;
+    if (px > base_px) bytes += ((UINT64_C(838) * (px - base_px)) / base_px) << 20;
+    if (bytes > (UINT64_C(7680) << 20)) bytes = UINT64_C(7680) << 20;
     if (override) {
         if (!strcmp(override, "1")) bytes = UINT64_C(6) << 30;
         else if (!strcmp(override, "0")) bytes = HWAOI_TEXTURE_POOL_BASE;
@@ -44,7 +61,7 @@ static inline int hwaoi_display_pool_plan(const unsigned scene[2], const char *o
             for (const unsigned char *p = (const unsigned char *)override; *p; p++) {
                 if (*p < '0' || *p > '9') return 0;
                 mib = mib * 10 + (*p - '0');
-                if (mib > 6144) return 0;
+                if (mib > 7680) return 0;   // the 12 GiB guest heap window (memory.c HEAP_CAP) minus the 9 GiB base pool
             }
             if (mib < 4655) return 0;
             bytes = (uint64_t)mib << 20;
