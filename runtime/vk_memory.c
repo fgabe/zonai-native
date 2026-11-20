@@ -622,7 +622,8 @@ static void vram_log(uint64_t frame);
 
 void vk_mem_census(uint64_t frame) {
     static uint64_t window_start;
-    if ((rt_trace & RT_TRACE_PERF) && frame % 600 == 0) vram_log(frame);
+    // Once a minute without tracing: whether VRAM use grows over a long session (an 8 GiB card ran out after 2 hours).
+    if ((rt_trace & RT_TRACE_PERF) ? frame % 600 == 0 : frame % 3600 == 0) vram_log(frame);
     if ((rt_trace & RT_TRACE_PERF) && !vk_mirror_on) dirty_frame(frame);
     if ((rt_trace & RT_TRACE_PERF) ? frame % 60 == 0 : frame == 600 || frame == 1800)
         mirror_log(frame), shadow_log(frame);   // mirror_log also logs the write-watch line
@@ -1905,6 +1906,11 @@ static void vram_log(uint64_t frame) {
            alloc_bytes / M, (unsigned long long)t.live, (unsigned long long)t.own_live, t.bytes_live / M,
            (unsigned long long)t.released, (unsigned long long)t.own_released, t.bytes_released / M, (long long)m_live_n,
            m_live_bytes / M, dead_pending());
+    uint64_t used, budget;
+    int exact;
+    if (vk_mem_vram(&used, &budget, &exact))
+        rt_log("mem: vram frame %llu: device-local in use %.0f of %.0f MiB (%s)", (unsigned long long)frame, used / M,
+               budget / M, exact ? "driver budget, all processes' pressure included" : "VMA blocks of heap size");
     rt_log("mem: host frame %llu: vma %llu blocks %.0f MiB, allocated %.0f MiB, unused %.0f MiB",
            (unsigned long long)frame, (unsigned long long)host_blocks, host_bytes / M,
            host_alloc_bytes / M, (host_bytes - host_alloc_bytes) / M);

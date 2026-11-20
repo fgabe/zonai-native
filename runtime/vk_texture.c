@@ -1083,6 +1083,41 @@ void vk_texture_register(const dpool_ref *pool, int id, const tex_t *t, const vi
     unlock();
 }
 
+// Descriptors whose formats share bytes per block and block extent: the storage reads the same way through either.
+static int same_block(const nvn_texdesc *a, const nvn_texdesc *b) {
+    int aw, ah, bw, bh, ab = nvn_fmt_bpb(a->format, &aw, &ah), bb = nvn_fmt_bpb(b->format, &bw, &bh);
+    return ab && ab == bb && aw == bw && ah == bh;
+}
+
+// The sRGB / linear pairs get_view (vk_exec_draw.c sampled_format_compatible) may view one as the other.
+static int srgb_pair(VkFormat a, VkFormat b) {
+    static const VkFormat pairs[][2] = {
+        {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB},
+        {VK_FORMAT_BC1_RGBA_UNORM_BLOCK, VK_FORMAT_BC1_RGBA_SRGB_BLOCK},
+        {VK_FORMAT_BC3_UNORM_BLOCK, VK_FORMAT_BC3_SRGB_BLOCK},
+        {VK_FORMAT_BC7_UNORM_BLOCK, VK_FORMAT_BC7_SRGB_BLOCK},
+    };
+    for (size_t i = 0; i < sizeof pairs / sizeof pairs[0]; i++)
+        if ((a == pairs[i][0] && b == pairs[i][1]) || (a == pairs[i][1] && b == pairs[i][0])) return 1;
+    return 0;
+}
+
+// Whether slot s may sample live entry p, another descriptor at its storage. Block size and extent must match. A
+// compressed slot, or one whose view names a format, also needs p's image in that format or its sRGB / linear twin
+// (mutable): BC7 slots at the storage of a live BC3 image (streamed menu portraits and item icons) sampled BC3 blocks
+// as BC7 (garbage mosaics) and, through an sRGB view, ended the game in get_view. Uncompressed slots without a view
+// format keep following any same-size format, as render targets sharing storage do.
+static int slot_can_follow(const TexSlot *s, const Tex *p) {
+    if (!same_block(&p->key.d, &s->t.d)) return 0;
+    int bw, bh, view_fmt = s->has_view && s->v.set_format;
+    nvn_fmt_bpb(s->t.d.format, &bw, &bh);
+    if (bw == 1 && bh == 1 && !view_fmt) return 1;
+    TexVkFormat want;
+    if (!tex_vk_format(view_fmt ? s->v.format : s->t.d.format, &want)) return 0;
+    if (p->pub.format == want.vk) return 1;
+    return (p->pub.create_flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) && srgb_pair(p->pub.format, want.vk);
+}
+
 // The entry slot s resolves to, and the view and has_view a caller gets with it (the slot's, with the descriptor's
 // swizzle when the entry is another descriptor at the same storage). NULL when the slot names no texture.
 static Tex *slot_resolve(TexSlot *s, view_t *view, int *has_view) {
@@ -1095,10 +1130,21 @@ static Tex *slot_resolve(TexSlot *s, view_t *view, int *has_view) {
         // Prefer the live entry that differs from the slot descriptor only in its swizzle: transient render targets
         // share storage, and the newest one at the address is usually another size. The map screen samples its
         // 2250x1080 map target through an (R,G,B,1) descriptor and followed a 960x60 target at the same address.
+        // Only an entry the slot can sample is followed (slot_can_follow); without one the slot gets an image of its
+        // own (entry_of), uploaded from the storage bytes.
         Tex *own = e, *any = NULL;
         e = NULL;
         for (Tex *p = nvn_hm_get(&by_addr, &k.addr); p; p = p->next_at) {
             if (p->released) continue;
+            if (!slot_can_follow(s, p)) {
+                static uint32_t n_skip;
+                uint32_t n = ++n_skip;
+                if (n <= 16 || !(n & (n - 1)))   // the first 16, then each power of two
+                    rt_log("vk: slot of fmt %#x (view fmt %#x) %ux%u did not follow fmt %#x %ux%u at %#llx (%u so far)",
+                           k.d.format, s->has_view && s->v.set_format ? s->v.format : 0, k.d.width, k.d.height,
+                           p->key.d.format, p->key.d.width, p->key.d.height, (unsigned long long)k.addr, n);
+                continue;
+            }
             if (!any) any = p;
             if (same_but_swizzle(&p->key, &k)) { e = p; break; }
         }
