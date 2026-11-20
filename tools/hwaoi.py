@@ -125,9 +125,8 @@ def rate_profile(exefs):
     entries = [line.split("#", 1)[0].split() for line in patch.read_text(encoding="utf-8").splitlines()]
     sites = [f for f in entries if f and f[0] == "site"]
     expected_sites = {0x6c281c: ("hwaoi_rate", 0xb9403368, 15),
-                      0x6c2b50: ("hwaoi_step", 0xbd403d00, 30),
-                      0x6c2b80: ("hwaoi_step", 0x1e201820, 26)}
-    need(len(sites) == len(expected_sites), "rate profile: expected three verified scheduler/step sites")
+                      0x1af60d4: ("hwaoi_step", 0x1e270101, 8)}
+    need(len(sites) == len(expected_sites), "rate profile: expected the verified scheduler and frame-time sites")
     seen = set()
     for site in sites:
         address, original = int(site[3], 16), int(site[4], 16)

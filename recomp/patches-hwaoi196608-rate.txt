@@ -21,5 +21,11 @@
 set hwaoi_rate TOTK_RATE_UNLOCK 0
 site hwaoi_rate main 006c281c b9403368 b9403368 @page:x9 b940b129 521e0d0a 5ac0114a 53057d4a 4b0a03ea 4a080129 0a0a0129 4a090108
 set hwaoi_step TOTK_RATE_UNLOCK 0
-site hwaoi_step main 006c2b50 bd403d00 bd403d00 cb1c000c 9e630181 9e630342 1e621821 1e624021 5291112d 72a7b10d 1e2701a2 1e225821 5280078d 1e2301a2 1e220821 1e26002c b9403148 521e0d08 5ac01108 53057d08 4b0803e8 52a7f00d 4a0d018c 0a08018c 4a0d018c 1e270181 1e210800
-site hwaoi_step main 006c2b80 1e201820 1e201820 cb1c000c 9e630181 9e630342 1e621821 1e624021 5291112d 72a7b10d 1e2701a2 1e225821 1e26000c b9403148 521e0d08 5ac01108 53057d08 4b0803e8 1e26002d 4a0c01ad 0a0801ad 4a0d018c 1e270180
+# Frame time at its source. main+1af60c8..1af6118 builds the per-frame block copied by main+148328 to
+# manager+0x1e560: +0x3c = float(u32 [[main+284e610]]) / 60.0, the frame-step count over a hard-coded 60 Hz.
+# The scheduler's "parent" step ([parent+0x3c], above) is this value, so at 120 Hz every consumer still stepped
+# 1/60 s per frame and the whole game ran at 2x. 1af60d4 (fmov s1, w8 with w8 = 60.0f from 1af60cc) loads the
+# requested rate from page+0xb0 instead (ucvtf s1, w8); x8 is reassigned by the adrp at 1af60d8. At 60 the
+# result is bit-identical. This replaces the two node-local elapsed-time sites at 6c2b50/6c2b80, which scaled
+# the inherited step by elapsed*60 and would now halve it again.
+site hwaoi_step main 01af60d4 1e270101 @page:x8 b940b108 1e230101
