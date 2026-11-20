@@ -268,11 +268,27 @@ def other_os(name):
     return stem.endswith('_win') or name in ('win32.c', 'totk.rc')
 
 
+# AMD FidelityFX SDK 1.1.4 subset (runtime/third_party/FidelityFX, MIT): FSR 3 frame interpolation and optical flow on
+# its Vulkan backend, driven by runtime/vk_framegen.cpp (from Savage Wind Recomp, MIT). The SDK's sources build as
+# they are, with ffx_compat.h force-included; its shaders are tools/ffx_shaders.py's (FidelityFX/spirv).
+FFX_SOURCES = ('third_party/FidelityFX/sdk/src/components/frameinterpolation/ffx_frameinterpolation.cpp',
+               'third_party/FidelityFX/sdk/src/components/opticalflow/ffx_opticalflow.cpp',
+               'third_party/FidelityFX/sdk/src/backends/vk/ffx_vk.cpp',
+               'third_party/FidelityFX/sdk/src/shared/*.cpp')
+
+
+def ffx_flags():
+    ffx = RUNTIME / 'third_party' / 'FidelityFX'
+    inc = ' '.join(f'-I {cmd_path(ffx / "sdk" / d)}' for d in ('include', 'src/components', 'src/shared',
+                                                                'src/backends/shared'))
+    return f'-include {cmd_path(ffx / "ffx_compat.h")} {inc}', ffx
+
+
 def runtime_sources(skip=()):
     """Every runtime/*.c, *.cpp, platform/*.c, *.rc, the in-game menu (ui/*.cpp) and Dear ImGui of this OS except the
     names in skip, so a task adds a file without editing this script."""
     pats = ('*.c', '*.cpp', 'platform/*.c', '*.rc', 'ui/*.cpp', 'third_party/imgui/*.cpp',
-            'third_party/imgui/backends/*.cpp')
+            'third_party/imgui/backends/*.cpp') + FFX_SOURCES
     return sorted(p for pat in pats for p in RUNTIME.glob(pat) if p.name not in skip and not other_os(p.name))
 
 
@@ -401,7 +417,13 @@ def ninja_file(gen, out, mods, pool_depth, skip=(), prebuilt=False, runtime_lib=
                          (f' {ninja_path(toolchain_stamp)}' if toolchain_stamp else ''))
         else:
             lines.append(f'build {ninja_path(o)}: cc_rt {ninja_path(src)}{stamp}')
-            if src.suffix == '.cpp':   # the Ampere lowering headers (runtime/third_party/eglantine) need C++20
+            ffx_common, ffx = ffx_flags()
+            if 'FidelityFX' in src.parts:   # the SDK's own sources: C++17, its warnings off, as Savage Wind builds them
+                lines.append(f'  rtflags = $rtflags -std=c++17 -w {ffx_common} '
+                             f'-I {cmd_path(ffx / "sdk" / "include" / "FidelityFX" / "gpu")}')
+            elif src.name == 'vk_framegen.cpp':
+                lines.append(f'  rtflags = $rtflags -std=c++17 {ffx_common} -I {cmd_path(ffx / "spirv")}')
+            elif src.suffix == '.cpp':   # the Ampere lowering headers (runtime/third_party/eglantine) need C++20
                 lines.append(f'  rtflags = $rtflags -std=c++20 -I {cmd_path(RUNTIME / "third_party" / "eglantine")}')
         rt.append(o)
     if ICON and WIN and not make_lib:

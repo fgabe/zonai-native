@@ -134,3 +134,38 @@ folder's `licenses/` and in each component's own folder.
 | AppImage type-2 runtime (static; includes libfuse and squashfuse), the AppImage's first part; appimagetool packs the folder and is not distributed | https://github.com/AppImage/type2-runtime | MIT; libfuse LGPL-2.1; squashfuse BSD-2-Clause | the AppImage header |
 | MacNativeGames shader variant list | as in the installer release row above | MIT | `data/shader_list.tsv` |
 | SMAA (`SMAA.hlsl` and `SearchTex.h` unmodified, `AreaTex.h` with its bytes written as decimal numbers so the header stays under the content check's size limit; licence text in `runtime/shaders/smaa/LICENSE.txt`) | https://github.com/iryoku/smaa @ `71c806a838bdd7d517df19192a20f0c61b3ca29d`, Copyright (c) 2013 Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro, Diego Gutierrez | MIT | `runtime/shaders/smaa/`, `runtime/shaders/smaa_*.comp` (compiled into `runtime/smaa_*_spv.h`), `runtime/vk_smaa.c` |
+
+
+## Savage Wind Recomp frame generation (runtime/vk_framegen.cpp, runtime/vk_framegen.h, tools/ffx_shaders.py)
+
+Source: Savage Wind Recomp (runtime/nvn/vulkan/framegen.cpp, framegen.h, tools/ffx_shaders.py), adapted for HWAoI.
+
+```
+MIT License
+
+Copyright (c) 2026 Revivedx and the Savage Wind Recomp contributors
+Copyright (c) 2026 Peiikai (LAS Recomp, on which this project is built)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## AMD FidelityFX SDK 1.1.4 subset (runtime/third_party/FidelityFX)
+
+Frame interpolation and optical flow on the Vulkan backend, as vendored by Savage Wind Recomp. MIT; the full licence
+text is runtime/third_party/FidelityFX/LICENSE.txt.
