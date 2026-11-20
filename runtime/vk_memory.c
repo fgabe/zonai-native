@@ -73,15 +73,15 @@ typedef struct PoolRec {
     // Partial-mirror census (replay thread): 64 KiB pages of the mirror a binding started in, and how many.
     uint64_t *bound_bits, bound_pages;
     // Sparse mirror (replay thread; sparse_on): mbuf is a sparse-residency buffer whose chunks get device memory only
-    // where an NVN buffer object lies (vk_mem_note_buffer) or a binding starts outside one. Copies into and out of the
+    // for NVN buffer objects a binding used (vk_mem_note_buffer, sparse_ready) or 2 MiB where a binding starts outside one. Copies into and out of the
     // mirror skip chunks without memory; nothing reads them (residencyNonResidentStrict reads would give zeros).
     uint8_t sparse;
-    uint32_t nb_seen;                  // nb_gen when the pool's NVN-buffer chunks were last made resident
     uint64_t chunk, msize;             // bytes per chunk (a multiple of the sparse alignment); the buffer's memory size
     uint64_t chunk_align;
     uint32_t chunk_types, nchunks;     // memoryTypeBits of the sparse buffer; chunk count
     VmaAllocation *chunk_mem;          // per chunk, NULL while not resident
     uint64_t resident;                 // bytes of device memory bound
+    uint64_t hint_lo, hint_hi;         // guest range of the last NVN buffer sparse_ready found backed (no lock needed)
 } PoolRec;
 
 static void mirror_forget(PoolRec *r);   // pool_lock exclusive: off the mirrored list
@@ -1524,7 +1524,7 @@ static void mirror_create(PoolRec *r) {
             r->nchunks = (uint32_t)((req.size + r->chunk - 1) / r->chunk);
             r->chunk_mem = calloc(r->nchunks, sizeof *r->chunk_mem);
             if (!r->chunk_mem) rt_fatal("vk: out of memory for a sparse mirror");
-            r->sparse = 1, r->nb_seen = 0, r->malloc_ = NULL;
+            r->sparse = 1, r->malloc_ = NULL;
             rt_log("mem: pool %#llx: %.1f MiB sparse mirror, %llu KiB chunks (sparse alignment %llu KiB)",
                    (unsigned long long)r->import_lo, n / 1048576.0, (unsigned long long)(r->chunk >> 10),
                    (unsigned long long)(r->chunk_align >> 10));
@@ -1629,14 +1629,48 @@ static uint64_t nb_bits[NB_PAGES / 64];
 static uint64_t nb_miss_calls, nb_miss_pages;
 static uint64_t *nb_missed;   // replay thread: pages already counted as missed
 
-static volatile uint32_t nb_gen = 1;   // bumped when an NVN buffer adds pages; sparse mirrors rescan (sparse_nvn)
+// Every NVN buffer object's storage [lo, hi), sorted by lo, duplicates once (nb_lock). A sparse mirror backs one when
+// a binding first starts inside it (sparse_ready); `backed` is that pool's record once done.
+typedef struct { uint64_t lo, hi; const void *backed; } NbRange;
+static NbRange *nbr;
+static int nnbr, cnbr;
+static PlatMutex nb_lock = PLAT_MUTEX_INIT;
 
 void vk_mem_note_buffer(uint64_t addr, uint64_t size) {
-    if (!size || addr >> 39) return;
-    int added = 0;
+    if (!size || addr >> 39 || addr + size > (1ull << 39)) return;
     for (uint64_t pg = addr >> 16, end = (addr + size - 1) >> 16; pg <= end && pg < NB_PAGES; pg++)
-        if (!(__atomic_fetch_or(&nb_bits[pg / 64], 1ull << (pg % 64), __ATOMIC_RELAXED) >> (pg % 64) & 1)) added = 1;
-    if (added) __atomic_add_fetch(&nb_gen, 1, __ATOMIC_RELEASE);
+        __atomic_or_fetch(&nb_bits[pg / 64], 1ull << (pg % 64), __ATOMIC_RELAXED);
+    plat_mutex_lock(&nb_lock);
+    int a = 0, b = nnbr;   // first entry with lo > addr
+    while (a < b) {
+        int m = (a + b) / 2;
+        if (nbr[m].lo <= addr) a = m + 1;
+        else b = m;
+    }
+    int dup = 0;
+    for (int i = a - 1; i >= 0 && nbr[i].lo == addr; i--)
+        if (nbr[i].hi == addr + size) { dup = 1; break; }
+    if (!dup) {
+        if (nnbr == cnbr) grow((void **)&nbr, &cnbr, sizeof *nbr);
+        memmove(nbr + a + 1, nbr + a, (size_t)(nnbr - a) * sizeof *nbr);
+        nbr[a] = (NbRange){addr, addr + size, NULL};
+        nnbr++;
+    }
+    plat_mutex_unlock(&nb_lock);
+}
+
+// nb_lock held: the innermost NVN buffer holding addr (the one starting last at or below it), -1 if none within the
+// 256 starts before addr (a sub-buffer starts close to the buffers around it).
+static int nb_find(uint64_t addr) {
+    int a = 0, b = nnbr;
+    while (a < b) {
+        int m = (a + b) / 2;
+        if (nbr[m].lo <= addr) a = m + 1;
+        else b = m;
+    }
+    for (int i = a - 1; i >= 0 && i >= a - 256; i--)
+        if (nbr[i].hi > addr) return i;
+    return -1;
 }
 
 static int nb_covered(uint64_t pg) {
@@ -1647,8 +1681,9 @@ static int nb_covered(uint64_t pg) {
 // The game's texture pool (4655 MiB, COMPRESSIBLE) is mirrored because it is also bound as buffers, but its textures
 // get images of their own: a whole-pool mirror spent 4.6 GiB of an 8 GiB card on bytes the GPU read from elsewhere,
 // filled VRAM in minutes and the NVIDIA driver failed after ~2 h. A 9-minute census found every buffer binding inside
-// an NVN buffer object, which covered 781 MiB of that pool. Sparse mirrors back exactly those chunks (and, should a
-// binding start outside every NVN buffer, 2 MiB from it, logged). TOTK_MIRROR_SPARSE=0 restores whole-pool mirrors.
+// an NVN buffer object; those covered 781 MiB of the pool, of which bindings started in about 100 MiB. Sparse mirrors
+// back an NVN buffer when a binding first uses it (and 2 MiB from a binding outside every NVN buffer, logged).
+// TOTK_MIRROR_SPARSE=0 restores whole-pool mirrors.
 static int sparse_state = -1;
 static VkFence sparse_fence;
 static volatile int32_t n_sparse_fail, n_sparse_miss;
@@ -1670,7 +1705,7 @@ static int sparse_on(void) {
         if (vkCreateFence(c->device, &fi, NULL, &sparse_fence) != VK_SUCCESS) sparse_state = 0;
     }
     rt_log("mem: sparse mirrors %s (sparseBinding %d, sparseResidencyBuffer %d, sparse binding on the graphics queue %d%s)",
-           sparse_state ? "on: only NVN buffer storage gets VRAM" : "off", f.sparseBinding, f.sparseResidencyBuffer, queue,
+           sparse_state ? "on: NVN buffers get VRAM when a binding first uses them" : "off", f.sparseBinding, f.sparseResidencyBuffer, queue,
            off ? "; TOTK_MIRROR_SPARSE=0" : mirror_verify ? "; verify mode compares whole pools" : "");
     return sparse_state;
 }
@@ -1736,31 +1771,28 @@ static void sparse_need(PoolRec *r, uint64_t k0, uint64_t k1) {
     free(b), free(al), free(ks);
 }
 
-// Backs the chunks of every NVN buffer page in the pool (rescanned when an NVN buffer added pages).
-static void sparse_nvn(PoolRec *r) {
-    r->nb_seen = __atomic_load_n(&nb_gen, __ATOMIC_ACQUIRE);
-    uint64_t lo = r->import_lo, p0 = lo >> 16, p1 = (r->import_hi - 1) >> 16;
-    int64_t run = -1;
-    uint64_t last = 0;
-    for (uint64_t pg = p0; pg <= p1 && pg < NB_PAGES; pg++) {
-        if (!(pg % 64) && !__atomic_load_n(&nb_bits[pg / 64], __ATOMIC_RELAXED)) { pg += 63; continue; }
-        if (!nb_covered(pg)) continue;
-        uint64_t a = pg << 16 > lo ? (pg << 16) - lo : 0, b = ((pg + 1) << 16) - 1 - lo;
-        uint64_t k0 = a / r->chunk, k1 = b / r->chunk;
-        if (run >= 0 && k0 <= last + 1) { if (k1 > last) last = k1; continue; }
-        if (run >= 0) sparse_need(r, (uint64_t)run, last);
-        run = (int64_t)k0, last = k1;
-    }
-    if (run >= 0) sparse_need(r, (uint64_t)run, last);
-}
-
-// Whether a binding starting at off may use the sparse mirror: its chunk has memory (made so if it lies in no NVN
-// buffer, with the next SPARSE_MISS_SPAN bytes).
+// Whether a binding starting at off may use the sparse mirror. The first binding inside an NVN buffer backs that
+// whole buffer (it may read anywhere in it, an indexed indirect draw's index range is the GPU's), one bind and one
+// fill; a binding inside no NVN buffer backs SPARSE_MISS_SPAN from its start (logged). A chunk without memory after
+// that (allocation failed) leaves the binding on the host pool.
 static int sparse_ready(PoolRec *r, uint64_t off) {
-    if (r->nb_seen != __atomic_load_n(&nb_gen, __ATOMIC_ACQUIRE)) sparse_nvn(r);
     uint64_t k = off / r->chunk;
     if (k >= r->nchunks) return 0;
-    if (!r->chunk_mem[k]) {
+    uint64_t addr = r->import_lo + off, lo = 0, hi = 0;
+    if (addr >= r->hint_lo && addr < r->hint_hi && r->chunk_mem[k]) return 1;
+    plat_mutex_lock(&nb_lock);
+    int i = nb_find(addr);
+    if (i >= 0 && (nbr[i].backed != r || !r->chunk_mem[k])) {
+        lo = nbr[i].lo > r->import_lo ? nbr[i].lo - r->import_lo : 0;
+        hi = (nbr[i].hi < r->import_hi ? nbr[i].hi : r->import_hi) - r->import_lo;
+        sparse_need(r, lo / r->chunk, (hi - 1) / r->chunk);   // under nb_lock: a buffer created meanwhile waits
+        int all = 1;
+        for (uint64_t c = lo / r->chunk; c <= (hi - 1) / r->chunk && all; c++) all = r->chunk_mem[c] != NULL;
+        if (all) nbr[i].backed = r;
+    }
+    if (i >= 0 && nbr[i].backed == r) r->hint_lo = nbr[i].lo, r->hint_hi = nbr[i].hi;
+    plat_mutex_unlock(&nb_lock);
+    if (i < 0 && !r->chunk_mem[k]) {
         if (plat_inc32(&n_sparse_miss) <= 16)
             rt_log("mem: sparse mirror: a binding at pool %#llx+%#llx starts outside every NVN buffer; backing %u KiB there",
                    (unsigned long long)r->import_lo, (unsigned long long)off, SPARSE_MISS_SPAN >> 10);
