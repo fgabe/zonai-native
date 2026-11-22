@@ -1,7 +1,56 @@
 # Frame generation (AMD FSR 3 frame interpolation) — handoff
 
-Status 2026-11-21: **step 1 of 3 done** (commit 886cb63). The SDK and the driver compile and link into the game;
-nothing calls them yet, so the game behaves as before.
+Status 2026-11-22: **step 2 done for the camera; characters need per-object motion vectors (step 2b) before step 3.**
+Step 1 (886cb63): the SDK and the driver build into the game. Step 2: with `HWAOI_FRAME_GEN=1` the inputs are gathered
+and the interpolated frame is made at every present (it is not yet presented at twice the rate: the frame counter
+stays at 60). Without the variable none of it runs.
+
+## Step 2 as built (runtime/vk_fg.c, vk_temporal.c, gfx_present.c)
+
+- **Depth, motion vectors, camera**: vk_temporal.c's classification, lighting-draw camera and motion pass
+  (`shaders/temporal_mv.comp`) now run for frame generation too, without FSR (no jitter, no FSR context). The R32F
+  depth copy (reversed Z, near 64, far 210000) and the camera-only vectors (render pixels, previous minus current)
+  go to the SDK with `motion_scale` 1 and `meters_per_unit` 0.01 (units likely cm). `vk_temporal_scene` hands them
+  over at the present. **The game's rg16f velocity target is not usable** (sky-only motion-blur term, recon section 4).
+- **HUD-less image**: after the game's RCAS (cs `503c621cb3352326`), its copy back into the output image (fs `207c...`)
+  is the last draw before the HUD. The output image is copied (vkCmdCopyImage: same bytes, no sRGB conversion) before
+  the next op that writes (vk_exec.c walk, `writes_image`) or at the end of the submission. The HUD, minimap and
+  objective list stay sharp in the generated frames.
+- **Colour, output**: the present's sRGB -> UNORM crop copy (`encoded_source`) is the colour input; `vk_fg_record`
+  records the SDK's prepare, optical flow and interpolation on the present's command buffer, which is ordered before
+  the next frame's replay by `vk_present_drain`.
+- **Reset**: no history after a frame without a scene, camera or HUD-less image, on a cut (10 m jump, ~35 degree turn)
+  or when the motion pass had no previous camera.
+- Measured 2026-11-22, 2560x1440, RTX 3070 Ti: ~10,000 frames generated in a 3.5-minute scripted battle run, 0 missed
+  for HUD-less image or size, the game still at 60 drawn fps with the interpolation recorded every frame. 877 frames
+  in one stretch had **no camera** (another lighting shader or block layout: to be found).
+
+Test knobs: `HWAOI_FG_VIEW=generated` (only generated frames, in place of the game's: the hardest view for ghosting),
+`debug` (the SDK's debug view), `hudless`, `stencil` (the scene's stencil as colours); `HWAOI_FG_LOG=1`.
+
+### Characters: the open problem
+
+Camera turns, animations in place, menus and cutscenes interpolate cleanly. **Movement the player controls ghosts**:
+characters move on their own, and the follow camera trails the player, so camera-derived vectors are wrong on them
+(double image of the player and of running enemies). The SDK blends its game-vector result with its optical-flow
+result by a lenient colour-similarity test (`ffx_frameinterpolation.h`, `fGameMvBias`), so wrong game vectors win.
+
+- **Character mask (works)**: the G-buffer's stencil marks characters (player, allies, enemies, animals, held items)
+  with 1 in bits 0-1, the world with 2, the sky 0 (`HWAOI_FG_VIEW=stencil`; values read from the view's colours,
+  `HWAOI_FG_CHAR_STENCIL=<value>|<mask>:<value>|off`). The motion pass writes it as a mask (view = 2).
+- Tried: characters keep only the camera's rotation (`follow` in temporal_mv.comp; on): still ghosts, the camera does
+  not follow rigidly. Tried: 8x8 block matching of character pixels between the two HUD-less images
+  (`shaders/fg_charmv.comp`, `HWAOI_FG_CHAR_MOTION=1`, off by default): tears crowds into blocks and smears limbs and
+  capes. Image matching is a dead end here.
+
+## Step 2b: per-object motion vectors for characters (next)
+
+Savage Wind's `mvec.c` (PR #194): every scene draw matched with the previous frame's draw and run again on the
+previous frame's inputs (constant buffers: world and bone matrices), giving exact per-pixel motion including limbs.
+Savage Wind dropped it for frame generation only because foliage draws matched the wrong previous draw. Here, use it
+only where the stencil marks characters; the world keeps the camera vectors. Work: keep last frame's constant-buffer
+bytes per matched character draw (G-buffer pass, stencil-writing draws), re-run the vertex shader with them into a
+velocity target, merge under the character mask in the motion pass. Then step 3.
 
 Goal: 60 fps game logic with one interpolated frame per pair, presented at 120 Hz. One frame at the midpoint is the
 SDK's design point and the best quality it gives. 240 Hz (three frames per pair) would need the SDK's shaders changed:

@@ -29,11 +29,18 @@
 #include "nvn_api.h"
 #include "vk.h"
 #include "vk_exec.h"
+#include "vk_fg.h"
 #include "platform/platform.h"
 
 #define WEAK __attribute__((weak))
 
-typedef struct { VkImage image; VkFormat format; int w, h, has_crop, crop[4]; uint64_t frame, at, queued, value; } PresentJob;
+typedef struct {
+    VkImage image;
+    VkFormat format;
+    int w, h, has_crop, crop[4];
+    uint64_t frame, at, queued, value;
+    VkFgJob fg;   // frame generation's inputs for this frame (vk_fg.c; fg.ok = 0 when off)
+} PresentJob;
 
 static PlatMutex pl = PLAT_MUTEX_INIT;
 static PlatCond pcv = PLAT_COND_INIT;   // job queued, job taken, job submitted
@@ -77,6 +84,7 @@ static void present_main(void *arg) {
         plat_cond_broadcast(&pcv);
         plat_mutex_unlock(&pl);
         if (flight_on) vk_thumbs_frame(j.frame);
+        if (j.fg.ok) vk_fg_job(&j.fg);
         vk_present_blit(j.image, VK_IMAGE_LAYOUT_GENERAL, j.format, j.w, j.h, j.has_crop ? j.crop : NULL);
         uint64_t f = vk_sync_submit(NULL, 0, 0); // no guest reports; this value only covers the blit
         if (j.value && f != j.value)
@@ -139,6 +147,7 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
         j.has_crop = 1;
         for (int i = 0; i < 4; i++) j.crop[i] = crop[i];
     }
+    vk_fg_present(img->image, j.w, j.h, crop, &j.fg);
     vk_upload_flush(0);   // an upload vk_texture_get just recorded goes before the blit
     plat_mutex_lock(&pl);
     if (!present_thread) {

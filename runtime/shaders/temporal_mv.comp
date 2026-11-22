@@ -5,14 +5,27 @@
 // vector is last frame's window position minus this frame's, in render pixels, without the jitter. Window y grows
 // downwards from ndc y = +1; HWAoI's depth is ndc z itself (0..1, reversed). Objects moving on their own get only the
 // camera's motion. The depth is also written out as R32F (the scene depth is D32S8, which FSR does not take).
+// view = 1 (frame generation's HWAOI_FG_VIEW=stencil): the scene's stencil as colours into view_out, to find which
+// bits mark what (bits 0-1 red, 2-3 green, 4-7 blue). view = 2 (frame generation): the character mask (.r 1) there,
+// for fg_charmv.comp.
+// follow = 1 (frame generation): characters (stencil & char_mask == char_value: the G-buffer marks them, the world
+// has another value, the sky 0) move as if the camera's translation carried them, so they keep only the camera's
+// rotation: the follow camera moves with the player, who then stays where it is on screen. The reprojection without
+// the translation is R + u (x) v (clip += dot(ndc, u) * v, built on the CPU).
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D depth_tex;
 layout(binding = 1, rg16f) uniform writeonly image2D mv_out;
 layout(binding = 2, r32f) uniform writeonly image2D depth_out;
+layout(binding = 3) uniform usampler2D stencil_tex;
+layout(binding = 4, rgba8) uniform writeonly image2D view_out;
 layout(push_constant) uniform P {
     vec4 r[4];     // the reprojection's rows
     vec2 size;     // render size in pixels
     vec2 jitter;   // this frame's jitter, pixels, as the scene was drawn (window x right, y down)
+    uint view;     // 1: the stencil view, 2: the character mask
+    uint follow;   // 1: characters keep only the camera's rotation
+    uint char_mask, char_value;
+    vec4 u, v;
 } pc;
 
 void main() {
@@ -23,6 +36,8 @@ void main() {
     vec2 win = vec2(p) + 0.5 - pc.jitter;   // where this pixel's surface sits without the jitter
     vec4 ndc = vec4(win.x / pc.size.x * 2.0 - 1.0, 1.0 - win.y / pc.size.y * 2.0, d, 1.0);
     vec4 clip = ndc.x * pc.r[0] + ndc.y * pc.r[1] + ndc.z * pc.r[2] + ndc.w * pc.r[3];
+    bool is_char = pc.char_mask != 0u && (texelFetch(stencil_tex, p, 0).r & pc.char_mask) == pc.char_value;
+    if (pc.follow == 1u && is_char) clip += dot(ndc, pc.u) * pc.v;
     vec2 mv = vec2(0.0);
     if (clip.w > 1e-6) {
         vec2 pn = clip.xy / clip.w;
@@ -30,4 +45,10 @@ void main() {
         mv = pwin - win;
     }
     imageStore(mv_out, p, vec4(mv, 0.0, 0.0));
+    if (pc.view == 1u) {
+        uint s = texelFetch(stencil_tex, p, 0).r;
+        imageStore(view_out, p, vec4(float(s & 3u) / 3.0, float((s >> 2) & 3u) / 3.0, float(s >> 4) / 15.0, 1.0));
+    } else if (pc.view == 2u) {
+        imageStore(view_out, p, vec4(is_char ? 1.0 : 0.0, 0.0, 0.0, 1.0));
+    }
 }

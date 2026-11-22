@@ -27,6 +27,7 @@
 #include "tex.h"
 #include "vk.h"
 #include "vk_temporal.h"
+#include "vk_fg.h"
 #include "vk_exec.h"
 
 #define WEAK __attribute__((weak))
@@ -1015,6 +1016,16 @@ int vk_exec_read_buffer(VkExec *ex, uint64_t addr, uint64_t size, void *out) {
     return result == VK_SUCCESS;
 }
 
+// The ops that may write an image: frame generation copies the HUD-less image before the first of them after the
+// game's last draw before its HUD (vk_fg.c)
+static int writes_image(uint32_t op) {
+    switch (op) {
+    case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_CLEAR_TEX: case OP_DRAW: case OP_DRAW_IDX: case OP_DRAW_IDX_IND:
+    case OP_DRAW_IND: case OP_DISPATCH: case OP_DISPATCH_IND: case OP_COPY_B2T: case OP_COPY_T2T: return 1;
+    default: return 0;
+    }
+}
+
 static void walk(VkExec *ex, const op_hdr *h, int depth) {
     for (;;) {
         if (h->size < sizeof *h || (h->size & 7) || h->op >= OP_COUNT_)
@@ -1022,6 +1033,7 @@ static void walk(VkExec *ex, const op_hdr *h, int depth) {
         NvnOpScratch normalized;
         const void *a = nvn_op_normalize(h, &normalized);
         if (!a) rt_fatal("vk: invalid packed command record op %u size %u", h->op, h->size);
+        if (vk_fg_hudless_pending && writes_image(h->op)) vk_fg_hudless_flush(ex);   // frame generation (vk_fg.c)
         switch (h->op) {
         case OP_END: return;
         case OP_BEGIN: break;
@@ -1142,6 +1154,7 @@ static int record_impl(VkCommandBuffer cb, const uint64_t *handles, int n, uint6
             walk(ex, nvn_op_first(handles[i]), 0);
         }
     }
+    if (vk_fg_hudless_pending) vk_fg_hudless_flush(ex);   // the copy-back draw ended the submission
     vk_exec_pass_end(ex);
     x_here = 0;
     if (ex->recorded) vk_exec_barrier(ex);   // later submissions see this one's writes

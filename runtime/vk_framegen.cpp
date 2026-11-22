@@ -2,7 +2,7 @@
 //   Copyright (c) 2026 Revivedx and the Savage Wind Recomp contributors
 //   Copyright (c) 2026 Peiikai (LAS Recomp, on which that project is built)
 // The MIT licence text is in THIRD_PARTY_NOTICES.md. HWAoI changes: header name; vk_shader_fp16 is local (no FSR 3
-// upscaler here).
+// upscaler here); the world's units are FgFrame.meters_per_unit (BOTW's are metres, HWAoI's likely centimetres).
 // AMD FSR 3 frame generation (Video > Frame generation): the FidelityFX SDK 1.1.4's frame interpolation and optical
 // flow (third_party/FidelityFX, MIT) on its Vulkan backend, driven directly instead of through the SDK's frame
 // interpolation swapchain (Windows only, and it would own the present: the runtime's present thread, its HDR10 pass
@@ -211,7 +211,7 @@ extern "C" bool fg_dispatch(VkCommandBuffer cb, const FgConfig *c, const FgFrame
     pd.frameTimeDelta = f->frame_ms;
     pd.cameraNear = f->near_;
     pd.cameraFar = f->far_;
-    pd.viewSpaceToMetersFactor = 1;  // (BOTW's units are metres)
+    pd.viewSpaceToMetersFactor = f->meters_per_unit > 0 ? f->meters_per_unit : 1;
     pd.cameraFovAngleVertical = f->fovy;
     pd.depth = image(&f->depth, L"FG_Depth", false);
     pd.motionVectors = image(&f->motion, L"FG_MotionVectors", false);
@@ -252,7 +252,7 @@ extern "C" bool fg_dispatch(VkCommandBuffer cb, const FgConfig *c, const FgFrame
     dd.cameraNear = f->near_;
     dd.cameraFar = f->far_;
     dd.cameraFovAngleVertical = f->fovy;
-    dd.viewSpaceToMetersFactor = 1;
+    dd.viewSpaceToMetersFactor = f->meters_per_unit > 0 ? f->meters_per_unit : 1;
     dd.frameTimeDelta = f->frame_ms;
     dd.reset = f->reset;
     dd.backBufferTransferFunction = FFX_BACKBUFFER_TRANSFER_FUNCTION_SRGB;

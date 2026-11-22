@@ -33,6 +33,7 @@ typedef struct {
     float motion_scale[2];  // .xy times this over the render size is that uv offset (0, 0: .xy are uv units)
     FgImage out;       // the interpolated frame (storage image)
     float near_, far_, fovy;  // the world camera's (fovy in radians)
+    float meters_per_unit;    // (HWAoI) world units to metres; 0: 1 (BOTW's units are metres)
     float cam_pos[3], cam_up[3], cam_right[3], cam_fwd[3];
     float frame_ms;    // time since the previous real frame
     uint64_t frame_id; // +1 per real frame (a gap resets the interpolation)

@@ -23,6 +23,9 @@
 //   own and can trail.
 // The game's RCAS (the scene sharpness override, vk_exec_draw.c) is off while FSR runs; FSR's own sharpening
 // (HWAOI_SHARPNESS, 0..100) takes its place.
+// Frame generation (vk_fg.c, HWAOI_FRAME_GEN) takes the same scene inputs: with it on, the classification, the camera
+// and the motion pass run without FSR too (no jitter, no FSR context), and vk_temporal_scene hands them over at the
+// present.
 #include "vk_temporal.h"
 
 #include <math.h>
@@ -37,6 +40,7 @@
 #include "temporal_mv_spv.h"
 #include "vk.h"
 #include "vk_ffx.h"
+#include "vk_fg.h"
 
 #define BLOOM_FS_PREFIX 0xea72u          // the first bloom pass (top 16 bits of its SPIR-V hash, as passes.txt shows)
 #define CAM_OFF (11 * 16)                // vec4 [11] camera position, [12..15] view-projection
@@ -65,7 +69,7 @@ static struct {
     double cam[16];                   // this frame's view-projection (row-major, rows = vec4 12..15)
     float cam_pos[4];
     // across frames
-    double prev[16];
+    double prev[16], prev_pos[3];
     int prev_ok, reset;
     VkImage last_color;
     uint32_t sw, sh;                  // the scene size FSR last ran at: draws with a D32S8 depth of that size jitter
@@ -77,6 +81,7 @@ static struct {
     // work images and FSR context for one size
     uint32_t w, h, ow, oh;
     Img mv, zcopy, out, cin;          // cin: the LDR input as RGBA16F (fsr4-vk takes only float colour)
+    Img sview;                        // frame generation's character mask or stencil view (render size; else 1x1)
     void *ctx;
     // motion pass
     VkDescriptorSetLayout dsl;
@@ -86,6 +91,9 @@ static struct {
     // counters
     uint64_t runs, frames, missed, nocam, holds;
     int presents;                     // presents since the last frame_begin
+    // frame generation's view of the last motion pass (vk_temporal_scene)
+    int moving;                       // it had this frame's and last frame's camera
+    uint64_t scene_serial;            // +1 per motion pass
 } T;
 
 static int knob(const char *name, int def) {
@@ -120,13 +128,16 @@ int vk_temporal_active(void) {
 
 int vk_temporal_running(void) { return vk_ffx_available() && !T.failed; }
 
+// The frame's scene is classified for FSR, for frame generation, or for both
+static int classify_on(void) { return !T.failed && (vk_temporal_active() || vk_fg_wanted()); }
+
 static void fail(const char *what) {
     rt_log("temporal: %s failed: FSR off for this run (rendering unchanged from here on)", what);
     T.failed = 1, T.jit_ok = 0;
 }
 
 // FNV-1a of the SPIR-V, as vk_dump.c names shaders in passes.txt
-static uint64_t spirv_hash(const GfxShader *s) {
+uint64_t vk_temporal_spirv_hash(const GfxShader *s) {
     static struct { const GfxShader *s; uint64_t h; } tab[4096];
     if (!s) return 0;
     uint32_t j = (uint32_t)(((uintptr_t)s >> 4) * 0x9E3779B97F4A7C15ull >> 52);
@@ -186,7 +197,7 @@ static int same_size(const VkExecTarget *a, const VkExecTarget *b) {
 }
 
 void vk_temporal_pass(VkExec *ex) {
-    if (!vk_temporal_active()) return;
+    if (!classify_on()) return;
     const VkExecTarget *c = ex->color, *z = &ex->depth;
     int scene_depth = z->image && z->format == FMT_DEPTH && !z->level && z->width >= 320;
     if (scene_depth && (T.done || __atomic_load_n(&T.presents, __ATOMIC_RELAXED) >= 2) &&
@@ -238,23 +249,30 @@ static void full_barrier(VkCommandBuffer cb) {
     vkCmdPipelineBarrier2(cb, &di);
 }
 
-// The work images and FSR's context for a render and output size (a new size frees the old ones).
+// The work images and FSR's context for a render and output size (a new size frees the old ones). Without FSR (frame
+// generation alone) only the motion vectors and the R32F depth, at the render size (ow, oh = w, h).
 static int size_for(VkCommandBuffer cb, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh, int hdr) {
-    if (T.ctx && T.w == w && T.h == h && T.ow == ow && T.oh == oh) return 1;   // the mode (hdr) follows the sizes
-    if (T.ctx) {
+    int want_ctx = vk_temporal_active();
+    if (T.mv.img && (T.ctx || !want_ctx) && T.w == w && T.h == h && T.ow == ow && T.oh == oh)
+        return 1;   // the mode (hdr) follows the sizes
+    if (T.mv.img || T.ctx) {
         vkDeviceWaitIdle(vk_ctx()->device);
-        vk_ffx_release(T.ctx), T.ctx = NULL;
-        free_img(&T.mv), free_img(&T.zcopy), free_img(&T.out), free_img(&T.cin);
+        if (T.ctx) vk_ffx_release(T.ctx), T.ctx = NULL;
+        free_img(&T.mv), free_img(&T.zcopy), free_img(&T.out), free_img(&T.cin), free_img(&T.sview);
     }
     VkImageUsageFlags u = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                           VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (!image2d(w, h, VK_FORMAT_R16G16_SFLOAT, u, &T.mv) || !image2d(w, h, VK_FORMAT_R32_SFLOAT, u, &T.zcopy) ||
-        !image2d(ow, oh, VK_FORMAT_R16G16B16A16_SFLOAT, u, &T.out) ||
-        (!hdr && !image2d(w, h, VK_FORMAT_R16G16B16A16_SFLOAT, u, &T.cin)))
+        (want_ctx && !image2d(ow, oh, VK_FORMAT_R16G16B16A16_SFLOAT, u, &T.out)) ||
+        (want_ctx && !hdr && !image2d(w, h, VK_FORMAT_R16G16B16A16_SFLOAT, u, &T.cin)) ||
+        (vk_fg_wanted() ? !image2d(w, h, VK_FORMAT_R8G8B8A8_UNORM, u, &T.sview)
+                              : !image2d(1, 1, VK_FORMAT_R8G8B8A8_UNORM, u, &T.sview)))
         return 0;
-    VkImageMemoryBarrier2 ib[4];
-    VkImage im[4] = {T.mv.img, T.zcopy.img, T.out.img, T.cin.img};
-    uint32_t nim = T.cin.img ? 4 : 3;
+    VkImageMemoryBarrier2 ib[5];
+    VkImage all[5] = {T.mv.img, T.zcopy.img, T.out.img, T.cin.img, T.sview.img}, im[5];
+    uint32_t nim = 0;
+    for (int i = 0; i < 5; i++)
+        if (all[i]) im[nim++] = all[i];
     for (uint32_t i = 0; i < nim; i++)
         ib[i] = (VkImageMemoryBarrier2){.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
                                         .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
@@ -267,8 +285,7 @@ static int size_for(VkCommandBuffer cb, uint32_t w, uint32_t h, uint32_t ow, uin
     VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = nim,
                            .pImageMemoryBarriers = ib};
     vkCmdPipelineBarrier2(cb, &di);
-    T.ctx = vk_ffx_create(w, h, ow, oh, hdr, 1, 0);
-    if (!T.ctx) return 0;
+    if (want_ctx && !(T.ctx = vk_ffx_create(w, h, ow, oh, hdr, 1, 0))) return 0;
     T.w = w, T.h = h, T.ow = ow, T.oh = oh, T.reset = 1;
     return 1;
 }
@@ -276,14 +293,16 @@ static int size_for(VkCommandBuffer cb, uint32_t w, uint32_t h, uint32_t ow, uin
 static int mv_init(void) {
     if (T.pipe) return 1;
     const VkCtx *c = vk_ctx();
-    VkDescriptorSetLayoutBinding b[3] = {
+    VkDescriptorSetLayoutBinding b[5] = {
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
         {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
-        {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+        {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
     VkDescriptorSetLayoutCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                            .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR,
-                                           .bindingCount = 3, .pBindings = b};
-    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 80};
+                                           .bindingCount = 5, .pBindings = b};
+    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 128};
     VkSamplerCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_NEAREST,
                               .minFilter = VK_FILTER_NEAREST, .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
                               .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
@@ -334,7 +353,7 @@ static int inv4(const double m[16], double o[16]) {
 
 // The motion pass: reprojection R = inverse(this VP) * last VP (row vectors), the depth copied to R32F. 0: no motion
 // (no camera now or last frame; the vectors are zero and the history restarts).
-static int mv_pass(VkExec *ex, VkImageView zv, uint32_t w, uint32_t h, float jx, float jy) {
+static int mv_pass(VkExec *ex, VkImageView zv, VkImageView sv, uint32_t w, uint32_t h, float jx, float jy) {
     VkCommandBuffer cb = ex->cb;
     double r[16], ci[16];
     int moving = T.cam_ok && T.prev_ok && knob("TEMPORAL_MV", 1) && inv4(T.cam, ci);
@@ -346,21 +365,42 @@ static int mv_pass(VkExec *ex, VkImageView zv, uint32_t w, uint32_t h, float jx,
                 for (int j = 0; j < 4; j++) v += ci[i * 4 + j] * T.prev[j * 4 + k];
                 r[i * 4 + k] = v;
             }
-    struct { float r[16], size[2], jitter[2]; } pc;
+    struct { float r[16], size[2], jitter[2]; uint32_t view, follow, char_mask, char_value; float u[4], v[4]; } pc;
+    _Static_assert(sizeof pc == 128, "temporal_mv.comp push constants");
+    memset(&pc, 0, sizeof pc);
     for (int i = 0; i < 16; i++) pc.r[i] = (float)r[i];
     pc.size[0] = (float)w, pc.size[1] = (float)h, pc.jitter[0] = jx, pc.jitter[1] = jy;
+    int chars = vk_fg_wanted() && vk_fg_char_stencil(&pc.char_mask, &pc.char_value);
+    pc.view = vk_fg_stencil_view() ? 1u : chars ? 2u : 0u;
+    if (!chars) pc.char_mask = pc.char_value = 0;
+    // Frame generation: characters without the camera's translation d = last position - this one. A point's world
+    // row x (homogeneous, w = dot(ndc, column 3 of inverse(this VP))) moved by d: (x + w (d, 0)) * last VP, so
+    // clip += dot(ndc, u) * v with u = that column and v = (d, 0) * last VP.
+    if (moving && chars) {
+        pc.follow = 1;
+        double d[3];
+        for (int k = 0; k < 3; k++) d[k] = T.prev_pos[k] - T.cam_pos[k];
+        for (int i = 0; i < 4; i++) pc.u[i] = (float)ci[i * 4 + 3];
+        for (int k = 0; k < 4; k++) pc.v[k] = (float)(d[0] * T.prev[k] + d[1] * T.prev[4 + k] + d[2] * T.prev[8 + k]);
+    }
     VkDescriptorImageInfo zi = {T.samp, zv, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo mi = {VK_NULL_HANDLE, T.mv.view, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo di = {VK_NULL_HANDLE, T.zcopy.view, VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet wr[3] = {
+    VkDescriptorImageInfo si = {T.samp, sv, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo vi = {VK_NULL_HANDLE, T.sview.view, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet wr[5] = {
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1,
          .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &zi},
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1,
          .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &mi},
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 2, .descriptorCount = 1,
-         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &di}};
+         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &di},
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 3, .descriptorCount = 1,
+         .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &si},
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 4, .descriptorCount = 1,
+         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &vi}};
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, T.pipe);
-    rec_push(vk_pipeline_push_fn(), cb, VK_PIPELINE_BIND_POINT_COMPUTE, T.layout, 0, 3, wr);
+    rec_push(vk_pipeline_push_fn(), cb, VK_PIPELINE_BIND_POINT_COMPUTE, T.layout, 0, 5, wr);
     vkCmdPushConstants(cb, T.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cb, (w + 7) / 8, (h + 7) / 8, 1);
     full_barrier(cb);
@@ -383,10 +423,14 @@ static int scene_end(VkExec *ex, uint32_t ow, uint32_t oh, int hdr) {
     T.ux = T.jit_used ? T.jx : 0.0f, T.uy = T.jit_used ? T.jy : 0.0f;
     VkImageView zv = vk_exec_target_view(z->img, z->format, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT, z->level,
                                          z->base_layer, 1, 0);
-    if (!mv_pass(ex, zv, w, h, T.ux, T.uy)) {
+    VkImageView sv = vk_exec_target_view(z->img, z->format, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_STENCIL_BIT, z->level,
+                                         z->base_layer, 1, 0);
+    T.moving = mv_pass(ex, zv, sv, w, h, T.ux, T.uy);
+    if (!T.moving) {
         if (!T.cam_ok) T.nocam++;
         if (!T.cam_ok || !T.prev_ok) T.reset = 1;   // TEMPORAL_MV=0 (a test) keeps the history
     }
+    T.scene_serial++;
     if (knob("TEMPORAL_LOG", 0)) {   // stretches of a still camera, by present number (for HWAOI_SHOTS)
         static uint64_t still, from;
         uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
@@ -396,7 +440,10 @@ static int scene_end(VkExec *ex, uint32_t ow, uint32_t oh, int hdr) {
                                          (unsigned long long)f);
         if (!same) still = 0;
     }
-    if (T.cam_ok) memcpy(T.prev, T.cam, sizeof T.prev);
+    if (T.cam_ok) {
+        memcpy(T.prev, T.cam, sizeof T.prev);
+        for (int k = 0; k < 3; k++) T.prev_pos[k] = T.cam_pos[k];
+    }
     T.prev_ok = T.cam_ok;
     T.sw = w, T.sh = h;
     vk_exec_draw_new_cb();   // the motion pass bound a pipeline of its own
@@ -459,9 +506,9 @@ static void fsr(VkExec *ex, VkImage color, VkFormat cf, VkImage dst, uint32_t le
 }
 
 int vk_temporal_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
-    if (!vk_temporal_active()) return 0;
+    if (!classify_on()) return 0;
     if (T.done) return 0;
-    uint64_t fh = fs ? spirv_hash(fs) : 0;
+    uint64_t fh = fs ? vk_temporal_spirv_hash(fs) : 0;
     // The camera: the lighting draws (fragment shaders ad60a723207be8b6 and, with fewer lights, 1f117d51945d8d8e,
     // whose c3 blocks share the layout) are full-screen draws into the armed target. Any such draw's c3 is taken when
     // its vec4 [11] is a point and [12..15] a view-projection that maps it to clip (0, 0, near, 0), as the camera does.
@@ -493,6 +540,12 @@ int vk_temporal_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
         unsigned o[2], s[2];
         res_sizes(o, s);
         int open = ex->in_pass, native = T.color.width >= o[0];
+        if (!vk_temporal_active()) {   // frame generation alone: the motion vectors and the depth, no FSR
+            if (T.color.level || T.color.base_layer) fail("a lighting target that is not level 0 / layer 0");
+            else if (scene_end(ex, T.color.width, T.color.height, 0)) T.done = 1;
+            if (open) vk_exec_pass_begin(ex);
+            return 0;
+        }
         if (T.color.level || T.color.base_layer) fail("a lighting target that is not level 0 / layer 0");
         // native: FSR in place now; upscaling: FSR runs in place of the game's EASU (vk_temporal_dispatch)
         else if (scene_end(ex, native ? T.color.width : o[0], native ? T.color.height : o[1], native) && native)
@@ -507,6 +560,18 @@ int vk_temporal_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
 }
 
 void vk_temporal_viewport(float *x, float *y) { *x += T.jx, *y += T.jy; }
+
+int vk_temporal_scene(VkTemporalScene *o) {
+    if (T.failed || !T.scene_serial || !T.mv.img) return 0;
+    o->mv = T.mv.img, o->depth = T.zcopy.img, o->w = T.w, o->h = T.h;
+    memcpy(o->vp, T.prev, sizeof o->vp);   // scene_end copied this frame's camera there
+    memcpy(o->cam_pos, T.cam_pos, sizeof o->cam_pos);
+    o->camera = T.prev_ok, o->moving = T.moving, o->serial = T.scene_serial;
+    o->near_ = CAM_NEAR, o->far_ = CAM_FAR;
+    o->stencil_view = vk_fg_stencil_view() ? T.sview.img : VK_NULL_HANDLE;
+    o->char_mask = !vk_fg_stencil_view() && vk_fg_wanted() && T.sview.img ? T.sview.img : VK_NULL_HANDLE;
+    return 1;
+}
 
 // The game's FSR 1 EASU at a scene smaller than the output (cs 7f87acdabd353565: (ow/16) x (oh/16) groups, the
 // tonemapped scene sampled, the output-size picture stored) is replaced by FSR on the same input. The input is the
@@ -534,7 +599,7 @@ int vk_temporal_dispatch(VkExec *ex, const GfxShader *cs, const VkPipeInfo *info
         else in = t, n_in++;
     }
     static int told;
-    uint64_t hash = spirv_hash(cs);
+    uint64_t hash = vk_temporal_spirv_hash(cs);
     int fmt_ok = in && out && (in->format == VK_FORMAT_R8G8B8A8_SRGB || in->format == VK_FORMAT_R8G8B8A8_UNORM) &&
                  (out->format == VK_FORMAT_R8G8B8A8_SRGB || out->format == VK_FORMAT_R8G8B8A8_UNORM);
     if (n_in != 1 || n_out != 1 || in->width != T.sw || in->height != T.sh || out->width < o[0] || out->height < o[1] ||

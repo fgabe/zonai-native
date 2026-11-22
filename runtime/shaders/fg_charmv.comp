@@ -1,0 +1,94 @@
+#version 450
+// Frame generation's character motion (vk_fg.c char_motion): the camera's motion vectors are wrong for characters,
+// which move on their own and with a follow camera that trails the player. For each 8x8 tile holding character pixels
+// (the stencil mask the motion pass wrote: temporal_mv.comp, view = 2), the motion is measured from the two frames'
+// HUD-less images: the offset into the previous image whose pixels match this tile's character pixels best (sum of
+// absolute RGB differences), searched from the tile's own vector (the camera's rotation alone) and no motion, over a
+// coarse grid of +-32 pixels at a step of 8, then refined around the best at steps of 2 and 1. A small cost per pixel
+// away from the seed keeps flat, textureless tiles where they were. The vector (last frame's position minus this
+// one's, pixels) is written to the character pixels of the tile; the rest of the image keeps the camera's vectors.
+// Every invocation of a workgroup evaluates the same candidates (the sums are shared), so the barriers stay uniform.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D cur_tex;    // this frame's HUD-less image (UNORM bytes)
+layout(binding = 1) uniform sampler2D prev_tex;   // the previous frame's
+layout(binding = 2) uniform sampler2D mask_tex;   // .r 1: a character pixel
+layout(binding = 3, rg16f) uniform image2D mv_img;
+layout(push_constant) uniform P {
+    ivec2 size;
+    float lambda;   // cost per pixel of distance from the seed
+    int min_px;     // tiles with fewer character pixels keep their vectors
+} pc;
+
+shared float sum[64];
+shared vec2 seed_sum[64];
+
+uint lid;
+ivec2 p;
+bool in_char;
+vec3 cur;
+
+float reduce(float v) {
+    sum[lid] = v;
+    barrier();
+    for (uint s = 32u; s > 0u; s >>= 1) {
+        if (lid < s) sum[lid] += sum[lid + s];
+        barrier();
+    }
+    float r = sum[0];
+    barrier();
+    return r;
+}
+
+float cost(ivec2 v, vec2 seed, float n) {
+    float d = 0.0;
+    if (in_char) {
+        ivec2 q = p + v;
+        if (q.x < 0 || q.y < 0 || q.x >= pc.size.x || q.y >= pc.size.y) d = 3.0;
+        else {
+            vec3 c = abs(texelFetch(prev_tex, q, 0).rgb - cur);
+            d = c.r + c.g + c.b;
+        }
+    }
+    return reduce(d) / n + pc.lambda * length(vec2(v) - seed);
+}
+
+void main() {
+    lid = gl_LocalInvocationIndex;
+    p = ivec2(gl_GlobalInvocationID.xy);
+    bool inside = p.x < pc.size.x && p.y < pc.size.y;
+    in_char = inside && texelFetch(mask_tex, p, 0).r > 0.5;
+    cur = in_char ? texelFetch(cur_tex, p, 0).rgb : vec3(0.0);
+    vec2 own = in_char ? imageLoad(mv_img, p).xy : vec2(0.0);
+    float n = reduce(in_char ? 1.0 : 0.0);
+    if (n < float(pc.min_px)) return;   // (uniform: every invocation has the same n)
+    seed_sum[lid] = own;
+    barrier();
+    for (uint s = 32u; s > 0u; s >>= 1) {
+        if (lid < s) seed_sum[lid] += seed_sum[lid + s];
+        barrier();
+    }
+    vec2 seed = seed_sum[0] / n;
+    barrier();
+    ivec2 best = ivec2(round(seed));
+    float bc = cost(best, seed, n);
+    float c0 = cost(ivec2(0), seed, n);
+    if (c0 < bc) bc = c0, best = ivec2(0);
+    for (int y = -32; y <= 32; y += 8)
+        for (int x = -32; x <= 32; x += 8) {
+            ivec2 v = ivec2(round(seed)) + ivec2(x, y);
+            float c = cost(v, seed, n);
+            if (c < bc) bc = c, best = v;
+        }
+    for (int step = 2; step >= 1; step--) {
+        ivec2 centre = best;
+        int r = step * 3;
+        for (int y = -r; y <= r; y += step)
+            for (int x = -r; x <= r; x += step) {
+                if (x == 0 && y == 0) continue;
+                ivec2 v = centre + ivec2(x, y);
+                float c = cost(v, seed, n);
+                if (c < bc) bc = c, best = v;
+            }
+    }
+    if (in_char) imageStore(mv_img, p, vec4(vec2(best), 0.0, 0.0));
+}

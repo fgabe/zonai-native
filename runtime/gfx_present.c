@@ -25,6 +25,7 @@
 #include "nvn_api.h"
 #include "ui/menu.h"
 #include "vk.h"
+#include "vk_fg.h"
 #include "platform/platform.h"
 
 #define FRAMES 2
@@ -683,6 +684,10 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
         src = encoded_source(cb, slot, src, layout, encoded, cx, cy, cw, ch);
         fmt = encoded;
         w = cw; h = ch; cx = cy = 0;
+        // Frame generation (vk_fg.c, HWAOI_FRAME_GEN): the frame between the previous one and this crop, from its
+        // UNORM bytes. Step 2: made, and shown in place of this one only with HWAOI_FG_VIEW.
+        VkImage fg_show = VK_NULL_HANDLE;
+        if (general && vk_fg_record(cb, src, fmt, w, h, &fg_show) && fg_show) src = fg_show;
     }
     VkImage dst = g_sc_img[idx];
     sync_barrier(cb, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0,

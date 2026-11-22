@@ -18,6 +18,23 @@ void vk_temporal_viewport(float *x, float *y);   // adds this frame's jitter to 
 // game's FSR 1 EASU at a scene smaller than the output) and the dispatch is to be skipped
 int vk_temporal_dispatch(VkExec *ex, const GfxShader *cs, const VkPipeInfo *info, const int32_t groups[3]);
 void vk_temporal_present(void);   // vk_exec_frame_log: a frame ended
+// Frame generation's inputs (vk_fg.c): the last motion pass's images and this frame's camera. The replaying thread, at
+// the present. 0: no scene was classified yet (or the path failed).
+typedef struct {
+    VkImage mv, depth;   // R16G16F motion vectors (last frame's window position minus this one's, render pixels) and
+                         // R32F depth (reversed: 1 near, 0 far), both GENERAL, at the render size w x h
+    uint32_t w, h;
+    double vp[16];       // this frame's view-projection, row vectors (clip = (x, y, z, 1) * M, rows = M's rows)
+    float cam_pos[4];
+    float near_, far_;
+    int camera;          // vp and cam_pos are this frame's
+    int moving;          // the vectors have this frame's and last frame's camera (else they are zero)
+    VkImage stencil_view;   // HWAOI_FG_VIEW=stencil: the scene's stencil as colours (RGBA8, w x h, GENERAL)
+    VkImage char_mask;      // else, with frame generation: .r 1 on character pixels (RGBA8, w x h, GENERAL)
+    uint64_t serial;     // +1 per motion pass: the same value at two presents means no new scene in between
+} VkTemporalScene;
+int vk_temporal_scene(VkTemporalScene *out);
+uint64_t vk_temporal_spirv_hash(const GfxShader *s);   // FNV-1a of the SPIR-V (passes.txt's names), cached
 // vk_exec_draw.c: bytes [off, off + n) of the uniform block bound at slot (c3 = 0) of stage as the replay sees it now;
 // 0 when unbound or too short
 int vk_exec_ubo_read(const VkExec *ex, int stage, int slot, uint64_t off, void *out, size_t n);

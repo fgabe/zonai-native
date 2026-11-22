@@ -35,6 +35,7 @@
 #include "tex.h"
 #include "vk.h"
 #include "vk_temporal.h"
+#include "vk_fg.h"
 #include "vk_exec.h"
 #include "memx.h"
 #include "nvn_program_source.h"
@@ -3239,6 +3240,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     if (!vs || (has_fs && !fs) || (want_gs && (!has_gs || !gs))) return 0;
     if (!geometry_feedback_safe(ex, vs, gs)) return 0;
     g_tjit = vk_temporal_draw(ex, fs, count);   // may run FSR here (the pass is ended and begun again)
+    vk_fg_draw(ex, fs);   // frame generation: the HUD-less image is copied after this draw
     uint32_t fbl = feedback_prepare(ex, fs);
     VkPipeState s;
     MX_CPY(&s, &ex->pipe, sizeof s);
@@ -3747,6 +3749,7 @@ static void op_dispatch(VkExec *ex, const p_dispatch *d) {
     if (!p) return;
     const int32_t groups[3] = {d->x, d->y, d->z};
     if (vk_temporal_dispatch(ex, cs, info, groups)) return;   // replaced by the temporal upscaler
+    vk_fg_dispatch(cs);   // frame generation: the game's RCAS
     vk_exec_barrier(ex);   // ends the pass; earlier writes are visible to the shader
     bind_pipeline(ex, VK_PIPELINE_BIND_POINT_COMPUTE, p);
     c0_dim[0] = (uint32_t)d->x, c0_dim[1] = (uint32_t)d->y, c0_dim[2] = (uint32_t)d->z;
