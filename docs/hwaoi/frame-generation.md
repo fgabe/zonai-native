@@ -1,4 +1,4 @@
-# Frame generation (AMD FSR 3 frame interpolation) — handoff
+# Frame generation (AMD FSR 3 frame interpolation)
 
 Status 2026-11-22: **step 2 done for the camera; characters need per-object motion vectors (step 2b) before step 3.**
 Step 1 (886cb63): the SDK and the driver build into the game. Step 2: with `HWAOI_FRAME_GEN=1` the inputs are gathered

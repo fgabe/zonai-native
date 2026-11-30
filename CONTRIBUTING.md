@@ -1,63 +1,62 @@
-# Contributing to HWAoI Recomp
+# Contributing
 
-Start with the [README](README.md), [current status](docs/hwaoi/port-status.md)
-and [bring-up ledger](docs/hwaoi/current-work.md). This fork has rendered an actual
-3D scene but is not ready to play. Performance, rendering correctness, gameplay
-coverage and clean shutdown are open work. Use this repository's issues for
-HWAoI reports; upstream DKB/TotK documentation is historical reference.
+Thanks for helping. Start with the [README](README.md), the
+[port status](docs/hwaoi/port-status.md) and the [development log](docs/hwaoi/current-work.md).
+Use this repository's issues for reports about this fork.
 
-## Source-only contributions
+## Nothing from the game
 
 Never commit ROMs, keys, extracted game resources, generated game C, game-derived
-binaries, shader payloads/caches, fonts, audio or movies. Do not attach these,
-firmware, or game screenshots to issues or pull requests. Information such as
-addresses, hashes, diagnostics and independently written patch/test code is useful.
-Keep private diagnostic inputs and outputs under ignored `work/`, `build/` or
-`generated/`. Do not modify the original NUP.
+binaries, shader payloads or caches, fonts, audio or movies. Do not attach these,
+firmware or screenshots of the game to issues or pull requests. Addresses, hashes,
+diagnostics and independently written patches and tests are welcome. Keep private
+inputs and outputs under the ignored `work/`, `build/` or `generated/` folders, and
+never modify the original NUP.
 
-Run the content guard before handing off and before committing:
+Run the content guard before committing:
 
-```powershell
+```sh
 python tools/check_content.py
 python tools/check_content.py --staged
 git config core.hooksPath .githooks
 ```
 
-CI repeats the content guard and its regression tests. Do not bypass a failing
-guard with `--no-verify`.
+CI repeats the guard and its regression tests. Do not bypass a failing guard with
+`--no-verify`.
 
 ## Code and tests
 
-- Use `tools/hwaoi.py` as the fork entry point and retain exact profile/hash checks.
-- Change `recomp/` rather than editing generated game C.
-- Do not import Bananza/TotK address patches or shader workarounds without HWAoI
-  evidence. Unsupported paths must fail visibly.
-- Run relevant tests and `python -m unittest discover -s tests/hwaoi -v` when the
-  required toolchain is available. Report dependency-related skips.
-- Lifter changes need independent instruction/semantic checks and failure-path
-  tests; successful generation or compilation alone is not correctness proof.
+- `tools/hwaoi.py` is the entry point. Keep the exact profile and hash checks.
+- Change `recomp/`; generated game C is never edited by hand.
+- Do not carry over Bananza/TotK address patches, save paths or shader workarounds
+  without HWAoI evidence. An unsupported path must fail visibly.
+- Run the relevant tests and `python -m unittest discover -s tests/hwaoi -v`. Say
+  which tests were skipped for a missing toolchain.
+- Lifter changes need independent instruction/semantic tests and failure-path
+  tests; successful generation or compilation is not proof of correctness.
 - Keep generation, compilation, linking, boot, rendering and playability claims
   separate. A probe timeout is not a normal exit.
-- Newly installed compilers/SDKs for this project's local Windows environment
-  belong under `F:\ToolName`; reuse existing tools first.
+- Tools such as llvm-mingw, .NET, NuGet and shaderc are looked up in the folder
+  named by `HWAOI_TOOLS` (default `F:\` on Windows), one folder per tool.
+
+## Reusing code
+
+- MIT, BSD, ISC, zlib and Apache-2.0 code may be copied with its header kept and a
+  row in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) naming the source and commit.
+- The project is GPL-3.0-or-later as a whole. GPL-3.0-compatible code (Eden,
+  Eglantine, yuzu and the like) may be copied the same way. Files that came from
+  TotK Recomp keep their MIT terms ([LICENSE-MIT](LICENSE-MIT)).
+- `tools/vendor/` stays byte-identical to upstream.
 
 ## Reporting a problem
 
-Include the source commit, input profile, GPU/driver/Windows version, exact
-command and reproduction steps. Interactive logs are under
-`work/reports/interactive-<timestamp>/`; probes use their requested `--out`
-directory. Paste a relevant text excerpt after checking for personal paths or
-credentials. Do not upload an entire report folder: it can contain game-derived
-shader payloads, memory captures and screenshots. Describe the visual symptom.
+Include the version or commit, your OS, CPU, GPU and driver, the resolution and
+frame-rate setting, where in the game it happens and how to reproduce it. Paste the
+relevant part of the runtime log after checking it for personal paths. Do not upload
+a whole report folder: it can contain shader payloads, memory captures and
+screenshots of the game.
 
-## Pull requests and attribution
+## Pull requests
 
-Keep each change focused. Explain the observed problem, resulting behavior and
-validation limits. Preserve third-party copyright/license headers and record
-new copied code with its source, exact commit and license in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
-The project inherits GPL-3.0-or-later overall; inherited MIT and other compatible
-third-party components keep their original terms. The full DKB attribution and
-notices remain intact. Upstream installer/release workflows are not HWAoI-ready;
-do not use them to publish builds.
+Keep each change focused. Explain the problem, the resulting behaviour and how it
+was tested. Preserve third-party copyright and license headers.

@@ -75,7 +75,7 @@ WIN = os.name == 'nt'
 if not WIN:
     import resource
 ROOT = Path(__file__).resolve().parent.parent
-# In a git worktree (tools/worktree.py) build/ and generated/ are junctions into the main checkout, and resolve() follows
+# In a git worktree whose build/ and generated/ are junctions into the main checkout, and resolve() follows
 # them. MAIN_ROOT is where they land, so resolved paths still print and compare relative to a root.
 MAIN_ROOT = (ROOT / 'build').resolve().parent
 UCRT = Path(r'F:\MSYS2\ucrt64\bin')

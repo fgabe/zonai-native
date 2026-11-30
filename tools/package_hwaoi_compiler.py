@@ -55,7 +55,7 @@ def source_files():
     for name in sorted(set(raw.decode("utf-8").split("\0")) - {""}):
         path = Path(name)
         if path.parts[0] in ("compiler", "config", "recomp", "runtime", "tools", "tests") or name in (
-                "LICENSE", "LICENSE-MIT", "THIRD_PARTY_NOTICES.md", "README.md", "VERSION", "AGENTS.md"):
+                "LICENSE", "LICENSE-MIT", "THIRD_PARTY_NOTICES.md", "README.md", "VERSION"):
             problems = check_content.problems_for(ROOT / path)
             if problems:
                 raise ValueError(f"Source content check failed: {name}: {problems}")

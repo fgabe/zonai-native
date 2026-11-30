@@ -121,5 +121,5 @@ Issues: [#2] [#3] [#4] [#5] [#7] [#8] [#9]; the whole list is the
 ## Rules
 
 - Nothing from the game in git: no ExeFS, RomFS, generated C, extracted shaders or screenshots with game assets.
-- Licences: see [AGENTS.md](../AGENTS.md), "Reusing code".
+- Licences: see [CONTRIBUTING.md](../CONTRIBUTING.md), "Reusing code".
 - Small pull requests, one topic each, with honest numbers.
