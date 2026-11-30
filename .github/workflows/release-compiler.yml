@@ -173,6 +173,7 @@ jobs:
       - name: Create the draft release
         shell: pwsh
         run: |
-          # A draft: the Linux AppImage is attached and the notes are checked before it is published.
+          # A draft: the Linux AppImage is attached and the notes are checked before it is published, as the latest
+          # release (not a pre-release, so the repository page shows it).
           gh release create $env:TAG $env:SETUP "$env:SETUP.sha256" $env:ZIP "$env:ZIP.sha256" -R $env:GITHUB_REPOSITORY `
-            --verify-tag --draft --prerelease --title "Zonai Native $env:VERSION" --notes-file "docs/releases/$env:TAG.md"
+            --verify-tag --draft --title "Zonai Native $env:VERSION" --notes-file "docs/releases/$env:TAG.md"
