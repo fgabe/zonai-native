@@ -552,9 +552,12 @@ static void sweep_released(void) {
 // that come back intact are dropped: mirrored ones the GPU never wrote, re-uploaded from their storage. A render target
 // lives only in its image; dropping it brought the texture back empty (black flashes in a Depths boss fight, ~170
 // "left uninitialised" aliases a minute).
-// TOTK_TEX_RELEASED_MB (default 256; 0 = no cap) drops the same entries, the same way, while released entries hold
+// TOTK_TEX_RELEASED_MB (default 0 = no cap) drops the same entries, the same way, while released entries hold
 // more own memory than that, whatever the pressure: on an 8 GiB card HWAoI kept 1239 of them (709 MiB) at 65% of
-// the budget, below the pressure line, VRAM the rest of the desktop and a 1440p scene can use.
+// the budget, below the pressure line, VRAM the rest of the desktop and a 1440p scene can use. Off by default since
+// 2026-11-22: with the 256 MiB cap, menu portraits and icons came back as scrambled blocks after 30-60 min of play
+// (a different one each time the menu reopened), so a dropped entry's re-upload from its storage is not always
+// intact. Not root-caused; the pressure sweep above keeps the same assumption.
 #define PRESSURE_STEP 32
 static int vram_pressure = -1;
 static uint64_t released_cap;
@@ -566,7 +569,7 @@ static void sweep_pressure(void) {   // tex_lock held
         vram_pressure = s && *s ? atoi(s) : 90;
         if (vram_pressure < 0 || vram_pressure > 100) vram_pressure = 90;
         const char *m = cfg_get("TOTK_TEX_RELEASED_MB");
-        long mb = m && *m ? atol(m) : 256;
+        long mb = m && *m ? atol(m) : 0;
         released_cap = mb > 0 ? (uint64_t)mb << 20 : 0;
         rt_log("vk: released textures under VRAM pressure: %s%d%%; their own memory capped at %llu MiB%s",
                vram_pressure ? "dropped above " : "off", vram_pressure, (unsigned long long)(released_cap >> 20),
