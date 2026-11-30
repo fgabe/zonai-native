@@ -798,6 +798,44 @@ int plat_file_list(const char *dir, const char *ext, int (*cb)(const char *name,
 // clears a page's protection on the first write without a round trip to us, and PAGEMAP_SCAN lists the pages whose
 // protection was cleared and protects them again. Without it (an older kernel), plat_mem_written reports the ranges as
 // untracked and the back end uploads them in full.
+//
+// Shared guest memory (default; TOTK_GUEST_SHM=0 turns it off): a watched reservation is a MAP_SHARED mapping of a
+// memfd of its size instead of anonymous memory, so plat_mem_view can hand out a second mapping of the same pages.
+// The Vulkan back end imports that view as a pool's host memory: the GPU then reads and writes the guest's own pages,
+// with no host-visible copy of them (the shadow storage of vk_memory.c held a second copy of every CPU-visible pool,
+// 5.7 GiB in HWAoI). The write watch stays on the guest mapping: the import pins the view's pages, a different
+// mapping, which leaves the guest mapping's write-protect markers alone (pinning the guest pages themselves cleared
+// them). Decommit punches a hole in the memfd (the pages read zero again, as anonymous ones after MADV_DONTNEED).
+// Read before cfg_init, so the switch is an environment variable only.
+typedef struct { uint64_t addr, n; int fd; } ShmRes;
+static ShmRes shm_res[4];
+static int nshm_res, shm_mode = -1;
+
+static int shm_wanted(void) {
+    if (shm_mode < 0) {
+        const char *e = getenv("TOTK_GUEST_SHM");
+        if (!e) e = getenv("HWAOI_GUEST_SHM");
+        shm_mode = !(e && !strcmp(e, "0"));
+    }
+    return shm_mode;
+}
+
+static const ShmRes *shm_of(uint64_t addr, uint64_t n) {
+    for (int i = 0; i < nshm_res; i++)
+        if (addr >= shm_res[i].addr && n <= shm_res[i].n && addr - shm_res[i].addr <= shm_res[i].n - n) return &shm_res[i];
+    return NULL;
+}
+
+void *plat_mem_view(uint64_t addr, uint64_t n) {
+    const ShmRes *r = (addr | n) & (4096ull - 1) ? NULL : shm_of(addr, n);
+    if (!r) return NULL;
+    void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_NORESERVE, r->fd, (off_t)(addr - r->addr));
+    if (p == MAP_FAILED) return NULL;
+    madvise(p, n, MADV_DONTDUMP);   // as the guest mapping (plat_mem_reserve)
+    return p;
+}
+
+void plat_mem_unview(void *p, uint64_t n) { if (p) munmap(p, n); }
 
 #define PG 4096ull
 #define PS_LIMIT (1ull << 39)
@@ -835,12 +873,27 @@ int plat_mem_reserve(uint64_t addr, uint64_t n, int watch) {
         pstate = p == MAP_FAILED ? NULL : p;
     }
     if (watch && ww_fd < 0 && pm_fd < 0) ww_open();
+    int fd = -1;
+    if (watch && shm_wanted() && nshm_res < (int)(sizeof shm_res / sizeof *shm_res)) {
+        fd = memfd_create("guest", MFD_CLOEXEC);
+        if (fd >= 0 && ftruncate(fd, (off_t)n)) close(fd), fd = -1;
+        if (fd < 0) fprintf(stderr, "platform: no shared guest memory over %#llx+%#llx (%s)\n", (unsigned long long)addr,
+                            (unsigned long long)n, strerror(errno));
+    }
     void *p = pstate && addr + n <= PS_LIMIT
                   ? mmap((void *)(uintptr_t)addr, n, PROT_NONE,
-                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0)
+                         (fd >= 0 ? MAP_SHARED : MAP_PRIVATE | MAP_ANONYMOUS) | MAP_NORESERVE | MAP_FIXED_NOREPLACE, fd, 0)
                   : MAP_FAILED;
     int ok = p == (void *)(uintptr_t)addr;
     if (p != MAP_FAILED && !ok) munmap(p, n);   // a kernel without MAP_FIXED_NOREPLACE put it elsewhere
+    // A core dump reads every page of a shared mapping, and reading a hole of the memfd allocates it: a crash with
+    // 80 GiB of sparse guest memory filled RAM until the OOM killer took the desktop down (2026-11-22). Guest memory
+    // stays out of core dumps.
+    if (ok && fd >= 0 && madvise(p, n, MADV_DONTDUMP))
+        fprintf(stderr, "platform: guest memory over %#llx+%#llx stays in core dumps (%s)\n", (unsigned long long)addr,
+                (unsigned long long)n, strerror(errno));
+    if (ok && fd >= 0) shm_res[nshm_res++] = (ShmRes){addr, n, fd};
+    else if (fd >= 0) close(fd);
     if (ok) {
         ps_set(addr, n, PS_RESERVED);
         // Transparent huge pages would populate (and count as written) 2 MiB at the first write of one page; writes are
@@ -869,7 +922,13 @@ int plat_mem_commit(uint64_t addr, size_t n) {
 }
 
 int plat_mem_decommit(uint64_t addr, uint64_t n) {
-    if (madvise((void *)(uintptr_t)addr, n, MADV_DONTNEED) || mprotect((void *)(uintptr_t)addr, n, PROT_NONE)) return 0;
+    const ShmRes *r = shm_of(addr, n);
+    if (r) {   // shared pages keep their content through MADV_DONTNEED: the hole drops it
+        if (fallocate(r->fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)(addr - r->addr), (off_t)n) ||
+            mprotect((void *)(uintptr_t)addr, n, PROT_NONE))
+            return 0;
+    } else if (madvise((void *)(uintptr_t)addr, n, MADV_DONTNEED) || mprotect((void *)(uintptr_t)addr, n, PROT_NONE))
+        return 0;
     ps_set(addr, n, PS_RESERVED);
     return 1;
 }

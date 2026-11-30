@@ -189,6 +189,11 @@ void plat_mem_free(void *p, size_t n);                     // a plat_mem_alloc b
 int plat_mem_commit(uint64_t addr, size_t n);             // read-write pages inside a reserved range; 1 on success
 int plat_mem_decommit(uint64_t addr, uint64_t n);          // contents dropped: committed again, the pages read zero
 int plat_mem_protect(uint64_t addr, uint64_t n, int prot); // committed pages only; 1 on success
+// A second read-write mapping of the pages [addr, addr + n) of a watched reservation (page aligned), for a GPU import
+// that must not pin the guest mapping itself (Linux shared guest memory); NULL where the platform has none (Windows
+// imports the guest pages directly). Writes through it are not seen by plat_mem_written.
+void *plat_mem_view(uint64_t addr, uint64_t n);
+void plat_mem_unview(void *p, uint64_t n);
 // The page at addr: PLAT_PROT_* when committed, else PLAT_MEM_RESERVED or PLAT_MEM_FREE (not reserved by us). *end
 // gets the end of the run of pages in the same state, at most limit.
 int plat_mem_state(uint64_t addr, uint64_t limit, uint64_t *end);

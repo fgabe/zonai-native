@@ -528,6 +528,9 @@ int plat_mem_decommit(uint64_t addr, uint64_t n) {
     return ok;
 }
 
+void *plat_mem_view(uint64_t addr, uint64_t n) { (void)addr, (void)n; return NULL; }
+void plat_mem_unview(void *p, uint64_t n) { (void)p, (void)n; }
+
 int plat_mem_protect(uint64_t addr, uint64_t n, int prot) {
     DWORD old;
     DWORD p = prot == PLAT_PROT_RW ? PAGE_READWRITE : prot == PLAT_PROT_READ ? PAGE_READONLY : PAGE_NOACCESS;

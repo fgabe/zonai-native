@@ -46,6 +46,7 @@ typedef struct PoolRec {
     uint64_t import_lo, import_hi;     // POOL_IMPORT: the imported host range (aligned outwards)
     VkBuffer buf;
     VkDeviceMemory mem;                // POOL_IMPORT
+    void *view;                        // POOL_IMPORT through a view (plat_mem_view): the imported mapping of the pages
     VmaAllocation alloc;               // POOL_PHYS
     VPage *pt;                         // POOL_VIRT: size / 64 KiB entries
     uint64_t npages;
@@ -131,25 +132,39 @@ static int memory_type(const VkCtx *c, uint32_t bits, VkMemoryPropertyFlags want
 }
 
 // CPU-visible storage: the guest pages themselves become the buffer's memory (VK_EXT_external_memory_host).
+// Shadow mode imports a view of the guest pages where the platform has one (Linux shared guest memory,
+// platform/linux.c): the same pages as the guest's, without pinning the guest mapping, so no shadow copy is needed.
+// Without a view the pool gets shadow storage.
+static uint64_t n_view_imports, view_bytes;
 static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
-    if (shadow_on) return shadow_pool(c, r, addr, size);
     if (!p_host_props)
         p_host_props = (PFN_vkGetMemoryHostPointerPropertiesEXT)vkGetDeviceProcAddr(c->device, "vkGetMemoryHostPointerPropertiesEXT");
     uint64_t al = c->min_imported_host_alignment ? c->min_imported_host_alignment : 0x1000;
+    if (al < 0x1000) al = 0x1000;
     r->import_lo = addr & ~(al - 1);
     r->import_hi = (addr + size + al - 1) & ~(al - 1);
     uint64_t n = r->import_hi - r->import_lo;
+    r->view = NULL;
+    if (shadow_on) {
+        if (al == 0x1000 && p_host_props) r->view = plat_mem_view(r->import_lo, n);
+        if (!r->view) return shadow_pool(c, r, addr, size);
+    }
+    void *host = r->view ? r->view : (void *)(uintptr_t)r->import_lo;
     if (!mem_prepare_range(r->import_lo, n)) {
         rt_log("vk: host import range %#llx+%#llx is not valid guest memory", (unsigned long long)r->import_lo,
                (unsigned long long)n);
+        plat_mem_unview(r->view, n), r->view = NULL;
         return 0;
     }
     VkMemoryHostPointerPropertiesEXT hp = {.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
-    VkResult res = p_host_props ? p_host_props(c->device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
-                                               (void *)(uintptr_t)r->import_lo, &hp)
+    VkResult res = p_host_props ? p_host_props(c->device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, host, &hp)
                                 : VK_ERROR_EXTENSION_NOT_PRESENT;
     if (res != VK_SUCCESS || !hp.memoryTypeBits) {
         rt_log("vk: pool %#llx+%#llx: host pointer not importable (%d)", (unsigned long long)addr, (unsigned long long)size, (int)res);
+        if (r->view) {   // shadow storage instead
+            plat_mem_unview(r->view, n), r->view = NULL;
+            return shadow_pool(c, r, addr, size);
+        }
         return 0;
     }
     VkExternalMemoryBufferCreateInfo eb = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
@@ -170,11 +185,15 @@ static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
                (unsigned long long)n);
         vkDestroyBuffer(c->device, r->buf, NULL);
         r->buf = VK_NULL_HANDLE;
+        if (r->view) {
+            plat_mem_unview(r->view, n), r->view = NULL;
+            return shadow_pool(c, r, addr, size);
+        }
         return 0;
     }
     VkImportMemoryHostPointerInfoEXT im = {.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
                                            .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
-                                           .pHostPointer = (void *)(uintptr_t)r->import_lo};
+                                           .pHostPointer = host};
     VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &im, .allocationSize = n,
                                .memoryTypeIndex = (uint32_t)type};
     if ((res = vkAllocateMemory(c->device, &ai, NULL, &r->mem)) != VK_SUCCESS ||
@@ -184,9 +203,20 @@ static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
         vkDestroyBuffer(c->device, r->buf, NULL);
         r->buf = VK_NULL_HANDLE;
         r->mem = VK_NULL_HANDLE;
+        if (r->view) {
+            plat_mem_unview(r->view, n), r->view = NULL;
+            return shadow_pool(c, r, addr, size);
+        }
         return 0;
     }
     plat_inc32(&n_imports);
+    if (r->view) {
+        uint64_t k = __atomic_add_fetch(&n_view_imports, 1, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&view_bytes, n, __ATOMIC_RELAXED);
+        if (k <= 8)
+            rt_log("mem: pool %#llx+%#llx imported through a view of the guest pages (no shadow copy)",
+                   (unsigned long long)addr, (unsigned long long)size);
+    }
     return 1;
 }
 
@@ -264,6 +294,10 @@ static void destroy_rec(VkCtx *c, PoolRec *r) {
     if (r->salloc) vmaDestroyBuffer(c->vma, r->buf, r->salloc), r->buf = VK_NULL_HANDLE;
     if (r->buf) vkDestroyBuffer(c->device, r->buf, NULL);
     if (r->mem) vkFreeMemory(c->device, r->mem, NULL);
+    if (r->view) {
+        plat_mem_unview(r->view, r->import_hi - r->import_lo);
+        __atomic_sub_fetch(&view_bytes, r->import_hi - r->import_lo, __ATOMIC_RELAXED);
+    }
     if (r->alloc) vmaFreeMemory(c->vma, r->alloc);
     free(r->pt);
     free(r->flush);
@@ -534,7 +568,7 @@ int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out) {
         out->cls = h->cls;
         out->pool = h->pool;
         if (h->alloc) out->alloc_offset = out->offset;
-        if (shadow_on && h->pool && !((PoolRec *)h->pool)->stouched) shadow_touch(h->pool);
+        if (shadow_on && h->pool && ((PoolRec *)h->pool)->smap && !((PoolRec *)h->pool)->stouched) shadow_touch(h->pool);
         if (resolve_check_on()) {
             VkMemSpan s;
             if (!resolve_locked(addr, size, &s) || memcmp(&s, out, sizeof s))
@@ -1010,6 +1044,7 @@ static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
 }
 
 static void shadow_touch(PoolRec *r) {
+    if (!r->smap) return;   // imported through a view: the GPU reads the guest pages, nothing to copy
     plat_mutex_lock(&shadow_lock);
     if (!r->stouched) {
         if (nstouch == cstouch) grow((void **)&stouch, &cstouch, sizeof *stouch);
@@ -1127,10 +1162,12 @@ static void shadow_log(uint64_t frame) {
     if (!shadow_on) return;
     plat_mutex_lock(&shadow_lock);
     rt_log("mem: shadow at frame %llu: %lld pools %.1f MiB; since the last: %llu pool syncs, %llu queries, %.1f MiB "
-           "copied in (%llu untracked), %.1f MiB written back, %.2f ms, %d GPU writes pending",
+           "copied in (%llu untracked), %.1f MiB written back, %.2f ms, %d GPU writes pending; imported through views "
+           "of the guest pages instead: %llu pools so far, %.1f MiB now",
            (unsigned long long)frame, (long long)s_live_n, s_live_bytes / 1048576.0, (unsigned long long)s_syncs,
            (unsigned long long)s_queries, s_copied / 1048576.0, (unsigned long long)s_untracked, s_wb_bytes / 1048576.0,
-           qpc_ms(s_ticks), nspend);
+           qpc_ms(s_ticks), nspend, (unsigned long long)__atomic_load_n(&n_view_imports, __ATOMIC_RELAXED),
+           __atomic_load_n(&view_bytes, __ATOMIC_RELAXED) / 1048576.0);
     s_syncs = s_queries = s_copied = s_untracked = s_wb_bytes = s_ticks = 0;
     plat_mutex_unlock(&shadow_lock);
 }
@@ -1333,7 +1370,8 @@ static void mirror_mode(int discrete) {
 #else
     shadow_on = !sh || !*sh || strcmp(sh, "0");
 #endif
-    if (shadow_on) rt_log("mem: shadow storage: CPU-visible pools are host-visible copies of guest memory, not imports%s",
+    if (shadow_on) rt_log("mem: shadow storage: CPU-visible pools import a view of the guest pages where the platform has "
+                          "one (shared guest memory, TOTK_GUEST_SHM), else host-visible copies of guest memory%s",
                           sh && *sh ? " (TOTK_SHADOW)" : "");
     rt_log("mem: mode %s (%s): %s", mode == 2 ? "verify" : mode ? "mirror" : "import", why,
            mode ? "pools used as buffers get a device-local mirror" : "every CPU-visible pool is imported host memory");
