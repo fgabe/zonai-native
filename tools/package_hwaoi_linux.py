@@ -80,10 +80,10 @@ def build_translator(out):
     (dst / "totk_xlate").chmod(0o755)
 
 
-def runtime_check(out, llvm, sysroot, generated):
-    """Compiles the runtime with the folder's LLVM against the full sysroot, as a player's build will (it fails here,
-    not on their PC), and returns the build folder whose .d files list the headers the sysroot copy needs."""
-    build = CHECK / "rtlib"
+def runtime_check(out, llvm, sysroot, generated, name="rtlib"):
+    """Compiles the runtime with the folder's LLVM against a sysroot, as a player's build will (it fails here, not on
+    their PC), and returns the build folder whose ninja log lists the headers the sysroot copy needs."""
+    build = CHECK / name
     shutil.rmtree(build, ignore_errors=True)
     mr.run([sys.executable, ROOT / "tools/build_game.py", "--make-runtime-lib", "--toolchain", llvm, "--sysroot", sysroot,
             "--deps", out / "deps", "--ninja", out / "bin/ninja", "--version", "hwaoi196608", "--gen", generated,
@@ -101,7 +101,21 @@ def build_sysroot(out, llvm, sysroot, rtlib):
     for name in build_game.INSTALL_SIDE:
         shutil.copy2(ROOT / "runtime" / name, stage / "runtime" / name)
     shutil.copytree(out / "deps", stage / "runtime" / "deps")
-    mrl.build_sysroot(out, sysroot, mrl.used_sysroot_files(stage, llvm, sysroot, rtlib))
+    # The runtime's ninja file has deps = gcc: ninja folds each .d file into its own log and deletes it, and the
+    # paths in it are relative to the checkout. used_sysroot_files reads absolute paths from *.d files, so the
+    # headers ninja recorded are handed to it as one such file (without it only glibc's, copied whole, reached the
+    # folder, and a player's compile stopped at SDL3/SDL.h).
+    listed = subprocess.run([str(out / "bin/ninja"), "-f", str(rtlib / "build.ninja"), "-t", "deps"], cwd=ROOT, capture_output=True,
+                            text=True, check=True).stdout
+    headers = {str((ROOT / line.strip()).resolve()) for line in listed.splitlines()
+               if line.startswith("    ") and line.strip()}
+    if not any("/SDL3/" in h for h in headers):
+        sys.exit("ninja -t deps lists no SDL3 header: the sysroot copy would be incomplete")
+    (rtlib / "ninja-deps.d").write_text("deps: " + " ".join(sorted(headers)) + "\n", encoding="utf-8")
+    files = mrl.used_sysroot_files(stage, llvm, sysroot, rtlib)
+    root = str(sysroot.resolve()) + "/"
+    print(f"sysroot: {sum(1 for h in headers if h.startswith(root))} headers of the runtime compile")
+    mrl.build_sysroot(out, sysroot, files)
 
 
 def build_python(out, llvm, sysroot):
@@ -268,6 +282,8 @@ def main():
     build_bin(out, sysroot)
     rtlib = runtime_check(out, llvm, sysroot, args.generated.resolve())
     build_sysroot(out, llvm, sysroot, rtlib)
+    # Again with only what the folder carries: the trimmed sysroot must hold every header and library of the compile
+    runtime_check(out, out / "llvm", out / "llvm/sysroot", args.generated.resolve(), "rtlib-folder")
     build_translator(out)
     build_python(out, llvm, sysroot)
     build_source(out)

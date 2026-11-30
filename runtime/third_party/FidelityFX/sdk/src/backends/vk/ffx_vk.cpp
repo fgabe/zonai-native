@@ -34,6 +34,7 @@
 #endif  // _WIN32
 
 #include <vulkan/vulkan.h>
+#include <mutex>  // Zonai Native: std::lock_guard; libc++ (llvm-mingw) does not include it through the headers above
 
 // prototypes for functions in the interface
 FfxVersionNumber       GetSDKVersionVK(FfxInterface* backendInterface);

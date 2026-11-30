@@ -167,4 +167,5 @@ SOFTWARE.
 ## AMD FidelityFX SDK 1.1.4 subset (runtime/third_party/FidelityFX)
 
 Frame interpolation and optical flow on the Vulkan backend, as vendored by Savage Wind Recomp. MIT; the full licence
-text is runtime/third_party/FidelityFX/LICENSE.txt.
+text is runtime/third_party/FidelityFX/LICENSE.txt. Local change: `sdk/src/backends/vk/ffx_vk.cpp` includes `<mutex>`
+(it uses `std::lock_guard`, which libc++ does not provide through the other headers).
