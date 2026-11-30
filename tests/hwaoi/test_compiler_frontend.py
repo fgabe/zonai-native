@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from compiler import backend
+from compiler import backend, host
 sys.path.insert(0, str(ROOT / "tests/prototype"))
 from test_formats import make_nup, refresh_toc_hash, TITLE_ID
 from hwaoi_romfs import romfs_inventory, select_romfs
@@ -76,9 +76,7 @@ class CompilerFrontendTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), raw)
 
     def bundle(self, root):
-        names = ("python/python.exe", "llvm/bin/clang.exe", "bin/ninja.exe", "bin/zlib1.dll",
-                 "translator/totk_xlate.exe", "translator/totk_xlate.id", "deps/include/vma/vk_mem_alloc.h",
-                 "source/tools/hwaoi.py", "source/tools/hwaoi_romfs.py")
+        names = host.required_files()   # the names of this platform's bundle
         files = {}
         for name in names:
             path = root / name
@@ -95,7 +93,7 @@ class CompilerFrontendTests(unittest.TestCase):
             root.mkdir()
             manifest = self.bundle(root)
             self.assertEqual(backend.bundle_check(root)["source_revision"], "synthetic")
-            (root / "bin/ninja.exe").write_bytes(b"different")
+            (root / host.NINJA).write_bytes(b"different")
             with self.assertRaisesRegex(ValueError, "changed"):
                 backend.bundle_check(root)
             backend.bundle_check(root, defer_materialized=True)  # unused compiler input is verified by synchronization
@@ -105,7 +103,7 @@ class CompilerFrontendTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "changed"):
                     backend.bundle_check(root, defer_materialized=True)
             manifest = self.bundle(root)
-            del manifest["files"]["bin/ninja.exe"]
+            del manifest["files"][host.NINJA]
             (root / "bundle.json").write_text(json.dumps(manifest))
             with self.assertRaisesRegex(ValueError, "Incomplete"):
                 backend.bundle_check(root)

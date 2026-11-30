@@ -1,5 +1,5 @@
 #!/bin/bash
-# Linux build of HWAoI Recomp from your own extracted game files: C generation, compile and link, then the managed
+# Linux build of Zonai Native from your own extracted game files: C generation, compile and link, then the managed
 # shader translator. Everything it writes stays under the ignored work/ folder. docs/hwaoi/linux.md lists the packages.
 #   tools/linux/build.sh [exefs dir] [romfs dir]      (defaults: work/game/exefs, work/game/romfs)
 set -eo pipefail

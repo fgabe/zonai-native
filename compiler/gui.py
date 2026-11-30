@@ -14,9 +14,10 @@ from tkinter.scrolledtext import ScrolledText
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from compiler.backend import RESOLUTIONS, STATE
+from compiler import host
 
 
-OUTPUT_NAME = "Hyrule Warriors AOI Recomp Optimized"   # a new build's folder inside the chosen parent
+OUTPUT_NAME = "Zonai Native"   # a new build's folder inside the chosen parent
 
 
 class Window:
@@ -30,19 +31,19 @@ class Window:
         self.unlock = tk.BooleanVar(value=True)
         self.jobs = tk.IntVar(value=0)
         self.status = tk.StringVar(value="Select your game NUP and a new or existing HWAoI output folder.")
-        root.title("Hyrule Warriors AOI Recomp Optimized - Compiler")
+        root.title("Zonai Native - Compiler")
         root.geometry("860x790")
         root.minsize(740, 700)
         style = ttk.Style(root)
         style.theme_use("vista" if "vista" in style.theme_names() else "clam")
-        style.configure("Title.TLabel", font=("Segoe UI", 20, "bold"))
+        style.configure("Title.TLabel", font=("Segoe UI" if host.WIN else "DejaVu Sans", 20, "bold"))
         style.configure("Sub.TLabel", foreground="#525963")
         panel = ttk.Frame(root, padding=24)
         panel.pack(fill="both", expand=True)
         panel.columnconfigure(1, weight=1)
         panel.rowconfigure(13, weight=1)
-        ttk.Label(panel, text="Hyrule Warriors AOI Recomp Optimized", style="Title.TLabel").grid(row=0, column=0, columnspan=3, sticky="w")
-        ttk.Label(panel, text="Build the experimental Windows version from your own game files.", style="Sub.TLabel").grid(
+        ttk.Label(panel, text="Zonai Native", style="Title.TLabel").grid(row=0, column=0, columnspan=3, sticky="w")
+        ttk.Label(panel, text=f"Build the {host.HOST_NAME} version from your own game files.", style="Sub.TLabel").grid(
             row=1, column=0, columnspan=3, sticky="w", pady=(5, 22))
         self.fields = []
         panel.columnconfigure(3, weight=0)
@@ -94,7 +95,7 @@ class Window:
         self.cancel_button = ttk.Button(actions, text="Cancel build", command=self.cancel, state="disabled")
         self.cancel_button.pack(side="right")
         ttk.Label(panel, textvariable=self.status, wraplength=780).grid(row=12, column=0, columnspan=4, sticky="w", pady=(15, 7))
-        self.log = ScrolledText(panel, height=13, font=("Consolas", 9), state="disabled", background="#f5f6f8", relief="flat")
+        self.log = ScrolledText(panel, height=13, font=("Consolas" if host.WIN else "DejaVu Sans Mono", 9), state="disabled", background="#f5f6f8", relief="flat")
         self.log.grid(row=13, column=0, columnspan=4, sticky="nsew")
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(100, self.poll)
@@ -149,11 +150,12 @@ class Window:
         self.log.configure(state="disabled")
 
     def start(self, action, extra=()):
-        command = [str(self.bundle / "python/python.exe"), "-E", "-s", str(self.bundle / "source/compiler/backend.py"),
+        command = [str(self.bundle / host.PYTHON), "-E", "-s", str(self.bundle / "source/compiler/backend.py"),
                    action, "--bundle", str(self.bundle), "--output", self.output.get(), *extra]
         try:
             self.process = subprocess.Popen(command, cwd=self.bundle, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                            text=True, encoding="utf-8", errors="replace", creationflags=subprocess.CREATE_NO_WINDOW)
+                                            text=True, encoding="utf-8", errors="replace",
+                                            **({"creationflags": subprocess.CREATE_NO_WINDOW} if host.WIN else {"start_new_session": True}))
         except OSError as error:
             messagebox.showerror("Cannot start compiler", str(error))
             return
@@ -218,8 +220,12 @@ class Window:
 
     def cancel(self):
         if self.process and self.process.poll() is None:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.process.pid)], capture_output=True,
-                           creationflags=subprocess.CREATE_NO_WINDOW)
+            if host.WIN:
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.process.pid)], capture_output=True,
+                               creationflags=subprocess.CREATE_NO_WINDOW)
+            else:   # the backend and every build step it started share its session
+                import signal
+                os.killpg(self.process.pid, signal.SIGTERM)
             self.status.set("Build cancelled. Compile in the same output folder to resume.")
 
     def close(self):

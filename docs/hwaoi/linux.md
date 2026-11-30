@@ -1,6 +1,6 @@
 # Linux build
 
-HWAoI Recomp builds on x86-64 Linux from the same sources as the Windows build: `tools/build_game.py` compiles the
+Zonai Native builds on x86-64 Linux from the same sources as the Windows build: `tools/build_game.py` compiles the
 runtime's SDL3 files (`*_sdl.c`) and `runtime/platform/linux.c` in place of the Win32 ones and links against the
 system libraries. There is no Linux release or installer; this is a build from your own extracted game files.
 
@@ -29,7 +29,7 @@ tools/linux/play.sh
 `build.sh` runs three steps and keeps everything under the ignored `work/` folder:
 
 1. `tools/hwaoi.py generate --display-settings` writes the game's C to `work/generated/hwaoi196608-full`.
-2. `tools/build_game.py` compiles and links `work/build/hwaoi196608/hwaoi`.
+2. `tools/build_game.py` compiles and links `work/build/hwaoi196608/zonai-native`.
 3. `tools/build_xlate_hwaoi.py` publishes the managed shader translator for `linux-x64` to
    `work/build/hwaoi196608/xlate-managed-irbanks`. The first run restores its .NET packages from nuget.org into
    `work/toolchain/NuGet` (`--online`); the comparison of `tools/vendor/ryujinx` with a pinned DKB clone is skipped

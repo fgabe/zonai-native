@@ -90,7 +90,7 @@ jobs:
         env:
           PYTHONUTF8: "1"
         run: |
-          $name = "Hyrule-Warriors-AOI-Recomp-Optimized-$env:TAG"
+          $name = "Zonai-Native-$env:TAG"
           $out = Join-Path $env:RUNNER_TEMP "out\$name"
           $zip = Join-Path $env:RUNNER_TEMP "dist\$name-win64.zip"
           & "$env:BASE_DIR\python\python.exe" -E -s tools/rebase_compiler_release.py $env:BASE_DIR $out $zip $env:VERSION `
@@ -110,7 +110,7 @@ jobs:
           $bundle = (Get-ChildItem $dir -Directory | Select-Object -First 1).FullName
           & "$bundle\python\python.exe" -E -s "$bundle\source\compiler\backend.py" check --bundle $bundle
           if ($LASTEXITCODE -ne 0) { throw "bundle check failed" }
-          if (-not (Test-Path "$bundle\Hyrule Warriors AOI Recomp Optimized Compiler.exe")) { throw "launcher missing" }
+          if (-not (Test-Path "$bundle\Zonai Native Compiler.exe")) { throw "launcher missing" }
 
       - name: Compiler window self-test
         continue-on-error: true   # needs a desktop session for Tk; informative only
@@ -123,4 +123,4 @@ jobs:
         shell: pwsh
         run: |
           gh release create $env:TAG $env:ZIP "$env:ZIP.sha256" -R $env:GITHUB_REPOSITORY --verify-tag --latest `
-            --title "Hyrule Warriors AOI Recomp Optimized $env:VERSION" --notes-file "docs/releases/$env:TAG.md"
+            --title "Zonai Native $env:VERSION" --notes-file "docs/releases/$env:TAG.md"

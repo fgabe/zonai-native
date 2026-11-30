@@ -79,7 +79,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # them. MAIN_ROOT is where they land, so resolved paths still print and compare relative to a root.
 MAIN_ROOT = (ROOT / 'build').resolve().parent
 UCRT = Path(r'F:\MSYS2\ucrt64\bin')
-EXE = 'Hyrule Warriors AOI Recomp Optimized.exe' if WIN else 'hyrule-warriors-aoi-recomp-optimized'
+EXE = 'Zonai Native.exe' if WIN else 'zonai-native'
 ICON = None   # --icon: the game's cover as an .ico (tools/hwaoi_icon.py), embedded as icon resource 1
 
 

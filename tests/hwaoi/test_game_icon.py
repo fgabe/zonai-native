@@ -128,7 +128,7 @@ class BuildEdgeTests(unittest.TestCase):
                     patch.object(build_game, "runtime_sources", side_effect=lambda *args: []), \
                     patch.object(build_game, "vma_include", side_effect=lambda: deps / "include"):
                 text, objs, exe = build_game.ninja_file(gen, out, {"main": [a]}, 2)
-            self.assertEqual(exe.name, "Hyrule Warriors AOI Recomp Optimized.exe")
+            self.assertEqual(exe.name, "Zonai Native.exe")
             self.assertIn("build out/obj/game_icon.o: rc out/game_icon.rc | icon$ dir/game.ico", text)
             self.assertIn("@$out.rsp", text)
             self.assertNotIn('"$out', text)   # Ninja already quotes $out; extra quotes split the name (1.0.0 bug)
@@ -167,7 +167,7 @@ class BuildEdgeTests(unittest.TestCase):
             (root / "build.ninja").write_text(ninja_text)
             result = subprocess.run([str(NINJA)], cwd=root, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(exe.name, "Hyrule Warriors AOI Recomp Optimized.exe")
+            self.assertEqual(exe.name, "Zonai Native.exe")
             self.assertEqual(subprocess.run([str(exe)]).returncode, 7)
 
 

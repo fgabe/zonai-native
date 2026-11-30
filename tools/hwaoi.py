@@ -21,8 +21,9 @@ DEFAULT_EXEFS = ROOT / "work/game/exefs"
 DEFAULT_GENERATED = ROOT / "work/generated/hwaoi196608"
 MODULES = ("main", "subsdk0", "sdk")
 BUILD_NAME = "hwaoi196608"
-GAME_EXE = "Hyrule Warriors AOI Recomp Optimized.exe"   # tools/build_game.py EXE
-LEGACY_EXE = "hwaoi.exe"   # builds made before the rename
+GAME_EXE = "Zonai Native.exe" if os.name == "nt" else "zonai-native"   # tools/build_game.py EXE
+# Executable names of earlier builds (hwaoi.exe, then the "Recomp Optimized" name): an update removes them
+LEGACY_EXES = ("hwaoi.exe", "Hyrule Warriors AOI Recomp Optimized.exe", "hyrule-warriors-aoi-recomp-optimized")
 
 
 def need(condition, message):
@@ -416,6 +417,7 @@ def build_parser():
     build.add_argument("--jobs", type=int, default=0, help="0 selects workers from available RAM/commit; 1..8 sets a ceiling")
     build.add_argument("--toolchain-stamp", type=Path, help="compiler/dependency identity for incremental builds")
     build.add_argument("--icon", type=Path, help="the game's .ico (tools/hwaoi_icon.py) to embed in the executable")
+    build.add_argument("--sysroot", type=Path, help="Linux: glibc headers and libraries to compile and link against")
     launch = sub.add_parser("launch", help="Open the experimental game with live input and local logs")
     launch.add_argument("--exe", type=Path, default=ROOT / "work/build/hwaoi196608" / GAME_EXE)
     launch.add_argument("--zlib", type=Path, default=Path("F:/GCC/ucrt64/bin/zlib1.dll"))
@@ -521,6 +523,9 @@ def dispatch(args):
                 if args.icon:
                     need(args.icon.is_file(), "game icon is missing")
                     command += ["--icon", args.icon.resolve()]
+                if args.sysroot:
+                    need(args.sysroot.is_dir(), "sysroot is missing")
+                    command += ["--sysroot", args.sysroot.resolve()]
                 run(command)
                 report = {"stage": "linked experimental runtime", "output": str(out),
                           "game_boot_enabled": False, "experimental_interactive_command": "python tools/hwaoi.py launch",

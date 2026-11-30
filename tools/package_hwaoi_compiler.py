@@ -121,14 +121,14 @@ def package(args):
             raise ValueError(f"License download hash mismatch: {name}")
         copy(cached, licenses / name)
     subprocess.run([str(args.llvm / "bin/clang.exe"), "-O2", "-mwindows", "-municode", "-Wall", "-Wextra", "-Werror",
-                    str(ROOT / "compiler/launcher.c"), "-o", str(out / "Hyrule Warriors AOI Recomp Optimized Compiler.exe")], check=True)
+                    str(ROOT / "compiler/launcher.c"), "-o", str(out / "Zonai Native Compiler.exe")], check=True)
     (out / "START-HERE.txt").write_text(
-        "Hyrule Warriors AOI Recomp Optimized - Compiler (Windows x64)\n\n"
+        "Zonai Native - Compiler (Windows x64)\n\n"
         "1. Extract this complete ZIP to a writable folder. No Python/.NET/compiler installation is needed.\n"
-        "2. Open Hyrule Warriors AOI Recomp Optimized Compiler.exe. Select your own matching NUP and an output folder on a drive with 20+ GiB free.\n"
+        "2. Open Zonai Native Compiler.exe. Select your own matching NUP and an output folder on a drive with 20+ GiB free.\n"
         "3. Click Compile / update. After completion, click Open compiled game.\n"
         "   To reopen a build later, set Output folder to its exact path and click Open compiled game.\n\n"
-        "Updates/resume: choose the existing output folder (new builds create \"Hyrule Warriors AOI Recomp Optimized\"). Verified game data/generated C and native objects\n"
+        "Updates/resume: choose the existing output folder (new builds create \"Zonai Native\"). Verified game data/generated C and native objects\n"
         "are reused. Changed managed source files are backed up under work/backups; saves and settings are preserved.\n"
         "Build jobs 0 selects concurrency from current RAM/commit headroom. Large C units run one at a time.\n\n"
         "Only title 04003F40232DE000 / NCM 196608 with the exact module hashes in source/config/games is supported.\n"

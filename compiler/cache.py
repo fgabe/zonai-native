@@ -49,8 +49,23 @@ def inside(root, relative):
 @contextmanager
 def workspace_lock(output):
     """An OS lock survives neither crashes nor cancellation; the file may remain."""
-    import msvcrt
     path = inside(output, ".hwaoi-compiler.lock")
+    if os.name != "nt":
+        import fcntl
+        with path.open("a+b") as lock:
+            if not path.stat().st_size:
+                lock.write(b"\0")
+                lock.flush()
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as error:
+                raise ValueError("This output folder is already being compiled") from error
+            try:
+                yield
+            finally:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+        return
+    import msvcrt
     with path.open("a+b") as lock:
         if not path.stat().st_size:
             lock.write(b"\0")
@@ -100,11 +115,18 @@ def synchronize(bundle, output, files, destination, backup, previous=None):
 
 
 def prepare_tools(bundle, output, manifest, backup):
+    from compiler import host
     files = {p: sha for p, sha in manifest["files"].items()
-             if p.startswith(("llvm/", "deps/")) or p == "bin/ninja.exe"}
-    require(files and "llvm/bin/clang.exe" in files and "bin/ninja.exe" in files, "Missing compiler inputs")
+             if p.startswith(("llvm/", "deps/")) or p == host.NINJA}
+    require(files and host.CLANG in files and host.NINJA in files, "Missing compiler inputs")
     def destination(relative):
-        return Path("work/toolchain") / ("ninja.exe" if relative == "bin/ninja.exe" else relative)
+        return Path("work/toolchain") / (host.NINJA_INSTALLED if relative == host.NINJA else relative)
+    if not host.WIN:   # copies keep the bundle's modes; make sure the tools stay executable
+        for relative in files:
+            if relative.startswith("llvm/bin/") or relative == host.NINJA:
+                path = inside(output, destination(relative))
+                if path.is_file():
+                    path.chmod(0o755)
     stamp = inside(output, "work/toolchain/identity.json")
     try:
         previous = json.loads(stamp.read_text(encoding="utf-8"))

@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import package_hwaoi_compiler as pkg  # noqa: E402
 
-LAUNCHER = "Hyrule Warriors AOI Recomp Optimized Compiler.exe"
+LAUNCHER = "Zonai Native Compiler.exe"
 CARRIED = ("python", "llvm", "deps", "translator", "bin", "licenses")
 
 

@@ -5,7 +5,7 @@ set -o pipefail
 # to work/logs/play-<time>.log. Variables already set in the environment (HWAOI_FPS_LIMIT, SDL_VIDEODRIVER, ...) win.
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 GAME=$ROOT/work/build/hwaoi196608
-EXE=$GAME/hwaoi
+EXE=$GAME/zonai-native
 [ -x "$EXE" ] || { echo "game not built: no $EXE (tools/linux/build.sh)" >&2; exit 1; }
 [ -x "$GAME/xlate-managed-irbanks/totk_xlate" ] || { echo "shader translator missing in $GAME" >&2; exit 1; }
 ZLIB=${HWAOI_ZLIB_DLL:-$(ldconfig -p | awk '/libz\.so\.1 .*x86-64/ {print $NF; exit}')}

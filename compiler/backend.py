@@ -21,7 +21,7 @@ import hwaoi
 import hwaoi_icon
 if str(SOURCE) not in sys.path:
     sys.path.insert(0, str(SOURCE))
-from compiler import cache
+from compiler import cache, host
 
 STATE = "hwaoi-compiler.json"
 RESOLUTIONS = ("1280x720", "1920x1080", "2560x1440", "3840x2160")
@@ -49,12 +49,10 @@ def bundle_check(bundle, *, defer_materialized=False):
         critical_source = relative.startswith(("source/compiler/", "source/tools/hwrecomp/", "source/config/games/")) or relative in (
             "source/tools/hwaoi.py", "source/tools/hwaoi_romfs.py", "source/tools/hwaoi_aoc.py")
         deferred = defer_materialized and not critical_source and (relative.startswith(("source/", "llvm/", "deps/", "translator/")) or
-                                           relative in ("bin/ninja.exe", "bin/zlib1.dll"))
+                                           relative in (host.NINJA, *host.GAME_LIBS))
         if not deferred:
             require(hwaoi.sha256(path) == expected, f"Bundle file changed: {relative}. Extract the ZIP again.")
-    for relative in ("python/python.exe", "llvm/bin/clang.exe", "bin/ninja.exe",
-                     "bin/zlib1.dll", "translator/totk_xlate.exe", "translator/totk_xlate.id",
-                     "deps/include/vma/vk_mem_alloc.h", "source/tools/hwaoi.py", "source/tools/hwaoi_romfs.py"):
+    for relative in host.required_files():
         require(relative in manifest["files"], f"Incomplete bundle: {relative}")
     return manifest
 
@@ -167,13 +165,14 @@ def clean_environment(bundle):
     env["PYTHONUTF8"] = "1"
     env["PYTHONNOUSERSITE"] = "1"
     # No dependency on tools installed on the build author's PC or on the user's PATH.
-    env["PATH"] = os.pathsep.join(str(p) for p in (
-        bundle / "llvm/bin", bundle / "bin", Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32"))
+    system = ((Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32",) if host.WIN else
+              (Path("/usr/bin"), Path("/bin")))
+    env["PATH"] = os.pathsep.join(str(p) for p in (bundle / "llvm/bin", bundle / "bin", *system))
     return env
 
 
 def run_tool(bundle, output, *arguments):
-    command = [str(bundle / "python/python.exe"), "-E", "-s", str(output / "tools/hwaoi.py"), *map(str, arguments)]
+    command = [str(bundle / host.PYTHON), "-E", "-s", str(output / "tools/hwaoi.py"), *map(str, arguments)]
     print("+ " + subprocess.list2cmdline(command), flush=True)
     process = subprocess.Popen(command, cwd=output, env=clean_environment(bundle), stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
@@ -205,7 +204,7 @@ class Tee:
 
 def build(bundle, nup, output, jobs=0, resolution="1920x1080", unlock=False, update_nup=None, dlc_nup=None):
     started = time.perf_counter()
-    require(os.name == "nt" and platform.machine().lower() in ("amd64", "x86_64"), "Windows x64 is required")
+    require(host.SUPPORTED, "Windows x64 or Linux x86-64 is required")
     require(0 <= jobs <= 8 and resolution in RESOLUTIONS, "Invalid build settings")
     bundle = Path(bundle).resolve(strict=True)
     nup = Path(nup).resolve(strict=True)
@@ -243,7 +242,7 @@ def build(bundle, nup, output, jobs=0, resolution="1920x1080", unlock=False, upd
         else:
             require(all(p.name == ".hwaoi-compiler.lock" for p in output.iterdir()), "Unmarked output folder is not empty")
         game = output / "work/build/hwaoi196608"
-        for name in (hwaoi.GAME_EXE, hwaoi.LEGACY_EXE):
+        for name in (host.GAME_EXE, *hwaoi.LEGACY_EXES):
             if (game / name).is_file():
                 try:
                     with (game / name).open("r+b"):
@@ -329,7 +328,7 @@ def build_stages(bundle, nup, output, jobs, resolution, unlock, state, manifest,
             state["generation_key"] = generation_key
             state["generated_files"] = cache.generated_files(generated)
         done("generation", began)
-        print("[5/6] Compiling and linking the native Windows game (this can take a while)...", flush=True)
+        print(f"[5/6] Compiling and linking the native {host.HOST_NAME} game (this can take a while)...", flush=True)
         began = time.perf_counter()
         icon = output / "work/game/icon.ico"   # the cover from the user's own NUP; never shipped with the source
         try:
@@ -340,22 +339,30 @@ def build_stages(bundle, nup, output, jobs, resolution, unlock, state, manifest,
         if not has_icon and icon.is_file():
             icon.unlink()
         run_tool(bundle, output, *common, "build", "--romfs", "work/game/romfs", "--deps", output / "work/toolchain/deps",
-                 "--toolchain", output / "work/toolchain/llvm", "--ninja", output / "work/toolchain/ninja.exe",
-                 "--toolchain-stamp", toolchain_stamp, "--jobs", jobs, *(["--icon", icon] if has_icon else []))
+                 "--toolchain", output / "work/toolchain/llvm", "--ninja", output / "work/toolchain" / host.NINJA_INSTALLED,
+                 *(["--sysroot", output / "work/toolchain" / host.SYSROOT] if host.SYSROOT else []),
+                 "--toolchain-stamp", toolchain_stamp, "--jobs", jobs, *(["--icon", icon] if has_icon and host.WIN else []))
         game = output / "work/build/hwaoi196608"
-        require((game / hwaoi.GAME_EXE).is_file(), "The linker did not produce the game executable")
-        if (game / hwaoi.LEGACY_EXE).is_file():   # the executable's name before the rename; free its space
-            (game / hwaoi.LEGACY_EXE).unlink()
+        require((game / host.GAME_EXE).is_file(), "The linker did not produce the game executable")
+        for name in hwaoi.LEGACY_EXES:   # executables of earlier names; free their space
+            if (game / name).is_file():
+                (game / name).unlink()
         done("compile_link", began)
         print("[6/6] Installing the shader translator and launch settings...", flush=True)
         game = output / "work/build/hwaoi196608"
-        delivery = {p: sha for p, sha in manifest["files"].items() if p.startswith("translator/") or p == "bin/zlib1.dll"}
+        delivery = {p: sha for p, sha in manifest["files"].items() if p.startswith("translator/") or p in host.GAME_LIBS}
         def destination(relative):
-            return Path("work/build/hwaoi196608") / ("zlib1.dll" if relative == "bin/zlib1.dll" else
+            return Path("work/build/hwaoi196608") / (Path(relative).name if relative in host.GAME_LIBS else
                 Path("xlate-managed-irbanks") / Path(relative).relative_to("translator"))
         cache.synchronize(bundle, output, delivery, destination, Path("work/backups") / f"delivery-{time.time_ns()}",
                           state.get("delivery_files"))
         state["delivery_files"] = delivery
+        if not host.WIN:
+            for relative in delivery:   # the copies keep the bundle's modes, but a repaired file may not
+                path = output / destination(relative)
+                if relative == host.TRANSLATOR or relative.startswith("bin/"):
+                    path.chmod(0o755)
+            write_launcher(output, game, unlock)
         if not (game / "hwaoi.ini").is_file():
             (game / "hwaoi.ini").write_text("[settings]\noutput_res=" + resolution +
                                            "\nrender_scale=100\nfps_limit=60\n", encoding="utf-8")
@@ -372,10 +379,12 @@ def build_stages(bundle, nup, output, jobs, resolution, unlock, state, manifest,
             cache.write_changed(game / "hwaoi.ini", "".join(lines).encode("utf-8"))
         after = nup.stat()
         require((before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns), "Source NUP changed during build")
-        state.update(status="complete", executable_sha256=hwaoi.sha256(game / hwaoi.GAME_EXE))
+        state.update(status="complete", executable_sha256=hwaoi.sha256(game / host.GAME_EXE))
         state["timings"]["stages_total"] = round(time.perf_counter() - started, 3)
         state["timings"]["total"] = round(time.perf_counter() - total_started, 3)
         save(output / STATE, state)
+        if not host.WIN:
+            print(f"  To start the game without the compiler, run: {output / host.LAUNCHER_SCRIPT}", flush=True)
         print("BUILD COMPLETE. Use Open compiled game in the compiler window.\n"
               "Keep the NUP at its original location: the game reads resources from it.\n"
               "This local output contains game-derived files and is not for redistribution.", flush=True)
@@ -392,17 +401,56 @@ def launch(bundle, output):
     require(state.get("format") == "hwaoi-local-build-v1" and state.get("status") == "complete", "Build is incomplete")
     require(inspect_nup(state["nup"], state.get("update_nup")) == state["nup_identity"],
             "Source NUP or update NUP has moved or changed")
-    game = output / "work/build/hwaoi196608" / hwaoi.GAME_EXE
+    game = output / "work/build/hwaoi196608" / host.GAME_EXE
+    if not host.WIN:
+        require(game.is_file(), "The compiled game is missing; click Compile / update")
+        require(hwaoi.sha256(game) == state["executable_sha256"], "Compiled executable has changed; rebuild in a fresh folder")
+        script = output / host.LAUNCHER_SCRIPT
+        if not script.is_file():
+            write_launcher(output, game.parent, state["rate_unlock"])
+        log = output / "work/logs"
+        log.mkdir(parents=True, exist_ok=True)
+        # The game outlives the compiler window: its own session, output to the launcher's log only.
+        subprocess.Popen([str(script)], cwd=output, env={k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "APP", "TCL_", "TK_"))},
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        print(f"Game started. Its log is in {log}", flush=True)
+        return
     if not game.is_file():   # compiled before the executable was renamed
-        game = game.with_name(hwaoi.LEGACY_EXE)
+        game = next((game.with_name(n) for n in hwaoi.LEGACY_EXES if game.with_name(n).is_file()), game)
     require(game.is_file(), "The compiled game is missing; click Compile / update")
     require(hwaoi.sha256(game) == state["executable_sha256"], "Compiled executable has changed; rebuild in a fresh folder")
     env = clean_environment(bundle)
     env["HWAOI_RATE_UNLOCK"] = "1" if state["rate_unlock"] else "0"
-    command = [str(bundle / "python/python.exe"), "-E", "-s", str(output / "tools/hwaoi.py"), "launch",
+    command = [str(bundle / host.PYTHON), "-E", "-s", str(output / "tools/hwaoi.py"), "launch",
                "--exe", str(game), "--zlib", str(game.parent / "zlib1.dll"), "--no-captures"]
     completed = subprocess.run(command, cwd=output, env=env)
     require(completed.returncode == 0, "Game launch failed; see the launch report under work/reports")
+
+
+LAUNCHER = """#!/bin/sh
+# Starts Zonai Native (Hyrule Warriors: Age of Imprisonment) as compiled by its compiler. Written by the compiler;
+# rewritten on every Compile / update. Add it to Steam as a non-Steam game, or run it from a terminal.
+# Variables already set in the environment win (for example SDL_VIDEODRIVER=wayland).
+OUT="$(cd "$(dirname "$0")" && pwd)"
+GAME="$OUT/work/build/hwaoi196608"
+mkdir -p "$OUT/work/saves/hwaoi196608" "$OUT/work/logs"
+export HWAOI_GPU=vulkan HWAOI_INPUT="${{HWAOI_INPUT:-auto}}" HWAOI_RUMBLE=0 HWAOI_PROGRESS=1
+export HWAOI_EXEFS="$OUT/work/game/exefs" HWAOI_PROFILE_DIR="$OUT/work/saves/hwaoi196608"
+export HWAOI_GSV_LOCAL_FRAME_POLICY=1 HWAOI_NATIVE_INFLATE=1 HWAOI_ZLIB_DLL="$GAME/{zlib}"
+export HWAOI_POOL_BACKPRESSURE=1 HWAOI_POOL_DIAG=0 HWAOI_CORE_STALL_DIAG=0
+export HWAOI_IR_BANKS=1 HWAOI_XLATE="$GAME/xlate-managed-irbanks/totk_xlate"
+export HWAOI_PIPE_SYNC=0 HWAOI_PIPE_SKIP=strict HWAOI_PIPE_PREBUILD=1 HWAOI_RATE_UNLOCK={unlock}
+# XWayland by default: on NVIDIA with native Wayland, resizing from the menu could end the game.
+export SDL_VIDEODRIVER="${{SDL_VIDEODRIVER:-x11}}"
+cd "$GAME" && exec "./{exe}" --play-experimental "$@" > "$OUT/work/logs/play-$(date +%Y%m%d-%H%M%S).log" 2>&1
+"""
+
+
+def write_launcher(output, game, unlock):
+    """Linux: the start script in the output folder (the settings tools/linux/play.sh uses)."""
+    script = output / host.LAUNCHER_SCRIPT
+    cache.write_changed(script, LAUNCHER.format(zlib=host.ZLIB, exe=host.GAME_EXE, unlock="1" if unlock else "0").encode("utf-8"))
+    script.chmod(0o755)
 
 
 def main():

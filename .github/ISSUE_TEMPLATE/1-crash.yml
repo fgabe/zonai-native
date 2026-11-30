@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        HWAoI Recomp is not ready to play. A good report helps identify the next problem.
+        Zonai Native is in alpha. A good report helps identify the next problem.
         Read the HWAoI README and CONTRIBUTING.md for current status, commands and report locations.
 
         Do not attach or link game files, keys, firmware, builds, shader caches or screenshots of the game. Issues that do are closed.

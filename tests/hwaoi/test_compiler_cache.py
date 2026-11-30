@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from compiler import backend, cache
+from compiler import backend, cache, host
 
 
 class CompilerCacheTests(unittest.TestCase):
@@ -49,15 +49,15 @@ class CompilerCacheTests(unittest.TestCase):
     def test_stable_tool_paths_and_identity_change_on_repair(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); bundle = root / "bundle"; out = root / "output"
-            files = {p: self.put(bundle, p) for p in ("llvm/bin/clang.exe", "deps/include/a.h", "bin/ninja.exe")}
+            files = {p: self.put(bundle, p) for p in (host.CLANG, "deps/include/a.h", host.NINJA)}
             stamp = cache.prepare_tools(bundle, out, {"files": files}, Path("work/backups/one"))
             first = stamp.read_bytes(); mtime = stamp.stat().st_mtime_ns
             cache.prepare_tools(bundle, out, {"files": files}, Path("work/backups/two"))
             self.assertEqual(stamp.stat().st_mtime_ns, mtime)
-            (out / "work/toolchain/llvm/bin/clang.exe").write_bytes(b"corruption")
+            (out / "work/toolchain" / host.CLANG).write_bytes(b"corruption")
             cache.prepare_tools(bundle, out, {"files": files}, Path("work/backups/three"))
             self.assertNotEqual(stamp.read_bytes(), first)
-            self.assertEqual((out / "work/toolchain/llvm/bin/clang.exe").read_bytes(), b"owned fixture")
+            self.assertEqual((out / "work/toolchain" / host.CLANG).read_bytes(), b"owned fixture")
 
     def test_resource_cache_rechecks_changed_bytes_and_rejects_wrong_source(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -78,7 +78,7 @@ class CompilerCacheTests(unittest.TestCase):
             self.assertIsNone(cache.resource_cache(folder, identity, exefs, nup, first))
             self.assertIsNone(cache.resource_cache(folder, {**identity, "toc": "wrong"}, exefs, nup, first))
 
-    @unittest.skipUnless(os.name == "nt", "Windows file locking")
+    @unittest.skipUnless(host.SUPPORTED, "Windows or Linux file locking")
     def test_lock_is_exclusive_and_released_after_worker_dies(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
@@ -96,14 +96,14 @@ class CompilerCacheTests(unittest.TestCase):
             with cache.workspace_lock(out):
                 pass
 
-    @unittest.skipUnless(os.name == "nt", "Windows compiler workflow")
+    @unittest.skipUnless(host.SUPPORTED, "Windows x64 or Linux x86-64 compiler workflow")
     def test_repeated_build_source_update_corruption_and_failed_build_resume(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); bundle = root / "bundle"; out = root / "game"; nup = root / "source.nup"
             nup.write_bytes(b"owned source package fixture")
             names = ("source/tools/hwaoi.py", "source/tools/hostmem.py", "source/tools/check_content.py", "source/recomp/gen.py",
-                     "source/runtime/a.c", "llvm/bin/clang.exe", "deps/include/a.h", "bin/ninja.exe", "bin/zlib1.dll",
-                     "translator/totk_xlate.exe", "translator/totk_xlate.id")
+                     "source/runtime/a.c", host.CLANG, "deps/include/a.h", host.NINJA, *host.GAME_LIBS,
+                     host.TRANSLATOR, host.TRANSLATOR_ID)
             manifest = {"source_revision": "fixture", "files": {p: self.put(bundle, p) for p in names}}
             identity = {"header": "header", "toc": "toc", "size": nup.stat().st_size}
             hashes = {"main": "fixture-module-hash"}; calls = []; fail = [False]
@@ -129,7 +129,7 @@ class CompilerCacheTests(unittest.TestCase):
                 elif action == "build":
                     if fail[0]:
                         raise ValueError("synthetic compile failure")
-                    self.put(o, "work/build/hwaoi196608/Hyrule Warriors AOI Recomp Optimized.exe", b"owned output fixture")
+                    self.put(o, "work/build/hwaoi196608/" + host.GAME_EXE, b"owned output fixture")
                 else:
                     self.fail(action)
             disk = type("Disk", (), {"free": 60 << 30})()
