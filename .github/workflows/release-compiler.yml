@@ -1,10 +1,12 @@
 name: Release compiler
 
-# Builds the portable compiler ZIP on GitHub and publishes it as a release, so nothing large is uploaded from a
-# developer's connection. The game-independent toolchain (Python, LLVM, runtime dependencies, Ninja, zlib,
-# licenses) is reused from an earlier release asset with its manifest hashes checked; the shader translator is built
-# from the tag (tools/build_xlate_hwaoi.py) and the source comes
-# from the tagged commit (tools/rebase_compiler_release.py). No game content is involved at any step.
+# Builds the Windows compiler (portable ZIP and installer) on GitHub and creates a draft release, so nothing large is
+# uploaded from a developer's connection. The game-independent toolchain (Python, LLVM, runtime dependencies, Ninja,
+# zlib, licenses) is reused from an earlier compiler release with its manifest hashes checked; the shader translator
+# is built from the tag (tools/build_xlate_hwaoi.py), the runtime is compiled with the reused toolchain as a
+# player's install will compile it, and the source comes from the tagged commit (tools/rebase_compiler_release.py).
+# No game content is involved at any step. The Linux AppImage (tools/package_hwaoi_linux.py) is attached to the
+# draft before it is published.
 
 on:
   push:
@@ -12,11 +14,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to build and release (for example v1.0.1)"
+        description: "Existing tag to build and release (for example v0.1.0-alpha.1)"
         required: true
+      base_repo:
+        description: "Repository of the earlier compiler release whose toolchain is reused"
+        default: "Alano6678/hwaoi-recomp"
       base:
-        description: "Earlier release whose toolchain is reused"
-        default: "v1.0.1"
+        description: "That release's tag"
+        default: "v0.1.0-alpha.7"
 
 permissions:
   contents: write
@@ -27,7 +32,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ inputs.tag || github.ref_name }}
-      BASE: ${{ inputs.base || 'v1.0.1' }}
+      BASE_REPO: ${{ inputs.base_repo || 'Alano6678/hwaoi-recomp' }}
+      BASE: ${{ inputs.base || 'v0.1.0-alpha.7' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,8 +52,14 @@ jobs:
         shell: pwsh
         run: |
           $dir = Join-Path $env:RUNNER_TEMP "base"
-          gh release download $env:BASE -R $env:GITHUB_REPOSITORY -p "*-win64.zip" -D $dir
+          gh release download $env:BASE -R $env:BASE_REPO -p "*.zip" -p "*.zip.sha256" -D $dir
           $zip = Get-ChildItem $dir -Filter *.zip | Select-Object -First 1
+          $sum = "$($zip.FullName).sha256"
+          if (Test-Path $sum) {
+            $want = ((Get-Content $sum -Raw).Trim() -split '\s+')[0].ToLower()
+            $have = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLower()
+            if ($want -ne $have) { throw "base ZIP does not match its published SHA-256" }
+          }
           tar -xf $zip.FullName -C $dir
           $root = Get-ChildItem $dir -Directory | Select-Object -First 1
           "BASE_DIR=$($root.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
@@ -74,6 +86,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "translator build failed" }
           Get-Content work/build/hwaoi196608/xlate-release/totk_xlate.id
 
+      - name: Compile the runtime with the bundled toolchain
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          # What a player's install compiles besides the game code; a failure here would otherwise show on their PC.
+          & "$env:BASE_DIR\python\python.exe" -E -s tools/runtime_check_stub.py work/ci-gen
+          if ($LASTEXITCODE -ne 0) { throw "stub failed" }
+          & "$env:BASE_DIR\python\python.exe" -E -s tools/build_game.py --make-runtime-lib --version hwaoi196608 `
+            --gen work/ci-gen --expected work/ci-gen/expected.json --out work/build/ci-rtlib `
+            --toolchain "$env:BASE_DIR\llvm" --deps "$env:BASE_DIR\deps" --ninja "$env:BASE_DIR\bin\ninja.exe"
+          if ($LASTEXITCODE -ne 0) { throw "runtime compile failed" }
+
       - name: Test the icon and link rule with the bundled Clang and Ninja
         shell: pwsh
         working-directory: tests/hwaoi
@@ -82,7 +107,7 @@ jobs:
           HWAOI_TEST_NINJA: ${{ env.BASE_DIR }}\bin\ninja.exe
           PYTHONUTF8: "1"
         run: |
-          & "$env:BASE_DIR\python\python.exe" -s -m unittest -v test_game_icon
+          & "$env:BASE_DIR\python\python.exe" -s -m unittest -v test_game_icon test_compiler_cache test_compiler_frontend
           if ($LASTEXITCODE -ne 0) { throw "tests failed" }
 
       - name: Build the compiler ZIP
@@ -90,14 +115,15 @@ jobs:
         env:
           PYTHONUTF8: "1"
         run: |
-          $name = "Zonai-Native-$env:TAG"
-          $out = Join-Path $env:RUNNER_TEMP "out\$name"
-          $zip = Join-Path $env:RUNNER_TEMP "dist\$name-win64.zip"
+          $name = "Zonai-Native-$env:VERSION-Windows-x64"
+          $out = Join-Path $env:RUNNER_TEMP "out\Zonai-Native"
+          $zip = Join-Path $env:RUNNER_TEMP "dist\$name.zip"
           & "$env:BASE_DIR\python\python.exe" -E -s tools/rebase_compiler_release.py $env:BASE_DIR $out $zip $env:VERSION `
             --translator work/build/hwaoi196608/xlate-release
           if ($LASTEXITCODE -ne 0) { throw "packaging failed" }
           "OUT_DIR=$out" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "ZIP=$zip" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "DIST=$(Split-Path $zip)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
       - name: Verify the extracted ZIP
         shell: pwsh
@@ -119,8 +145,34 @@ jobs:
           & "$env:OUT_DIR\python\python.exe" -E -s "$env:OUT_DIR\source\compiler\gui.py" --selftest
           if ($LASTEXITCODE -ne 0) { throw "self-test failed" }
 
-      - name: Publish the release
+      - name: Build the installer
         shell: pwsh
         run: |
-          gh release create $env:TAG $env:ZIP "$env:ZIP.sha256" -R $env:GITHUB_REPOSITORY --verify-tag --latest `
-            --title "Zonai Native $env:VERSION" --notes-file "docs/releases/$env:TAG.md"
+          choco install innosetup -y --no-progress | Out-Null
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { $iscc = (Get-Command iscc.exe).Source }
+          & $iscc /Q "/DAppVersion=$env:VERSION" "/DSource=$env:OUT_DIR" "/DOutputDir=$env:DIST" tools\windows\zonai-native.iss
+          if ($LASTEXITCODE -ne 0) { throw "installer build failed" }
+          $setup = Join-Path $env:DIST "Zonai-Native-Setup-$env:VERSION.exe"
+          if (-not (Test-Path $setup)) { throw "installer missing" }
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+          "$hash  $(Split-Path $setup -Leaf)" | Out-File -Encoding ascii "$setup.sha256"
+          "SETUP=$setup" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Test the installer silently
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "installed"
+          $p = Start-Process $env:SETUP -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$dir`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installer exit $($p.ExitCode)" }
+          & "$dir\python\python.exe" -E -s "$dir\source\compiler\backend.py" check --bundle $dir
+          if ($LASTEXITCODE -ne 0) { throw "installed bundle check failed" }
+
+      - name: Create the draft release
+        shell: pwsh
+        run: |
+          # A draft: the Linux AppImage is attached and the notes are checked before it is published.
+          gh release create $env:TAG $env:SETUP "$env:SETUP.sha256" $env:ZIP "$env:ZIP.sha256" -R $env:GITHUB_REPOSITORY `
+            --verify-tag --draft --prerelease --title "Zonai Native $env:VERSION" --notes-file "docs/releases/$env:TAG.md"

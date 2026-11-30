@@ -1,13 +1,13 @@
-# HWAoI Recomp
+# Zonai Native
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
-[![Content guard](https://github.com/fgabe/hwaoi-recomp/actions/workflows/content-guard.yml/badge.svg)](https://github.com/fgabe/hwaoi-recomp/actions/workflows/content-guard.yml)
+[![Content guard](https://github.com/fgabe/zonai-native/actions/workflows/content-guard.yml/badge.svg)](https://github.com/fgabe/zonai-native/actions/workflows/content-guard.yml)
 
-A native PC port of *Hyrule Warriors: Age of Imprisonment* (Nintendo Switch 2) for **Windows and Linux**,
-built by static recompilation. The game's ARM64 code is translated to C ahead of time and compiled together with a
+**Zonai Native** is a native PC port of *Hyrule Warriors: Age of Imprisonment* (Nintendo Switch 2) for
+**Windows and Linux**, built by static recompilation. The game's ARM64 code is translated to C ahead of time and compiled together with a
 C/C++ runtime; an NVN 2 implementation runs the graphics on Vulkan and translates the game's shaders to SPIR-V.
 
-This repository continues [Alano6678/hwaoi-recomp](https://github.com/Alano6678/hwaoi-recomp) and
+It continues [Alano6678/hwaoi-recomp](https://github.com/Alano6678/hwaoi-recomp) and
 [LibertyPrime27's optimized fork](https://github.com/LibertyPrime27/Hyrule-Warriors-AOI-Recomp-Optimized), with a
 focus on Linux, memory use on 8 GiB graphics cards and everyday polish.
 
@@ -21,23 +21,26 @@ focus on Linux, memory use on 8 GiB graphics cards and everyday polish.
 
 ## Download and install
 
-Get the latest build from the [Releases](https://github.com/fgabe/hwaoi-recomp/releases) page.
+Get the latest build from the [Releases](https://github.com/fgabe/zonai-native/releases) page.
 
 ### Windows
 
-1. Download and run **`HWAoI-Recomp-Setup-<version>.exe`**. (A portable `.zip` is attached too.)
-2. Start **HWAoI Recomp Compiler** from the Start menu.
+1. Download and run **`Zonai-Native-Setup-<version>.exe`**. It installs for your user only, without administrator
+   rights. A portable `Zonai-Native-<version>-Windows-x64.zip` is attached too.
+2. Start **Zonai Native Compiler** from the Start menu.
 3. Choose your game **NUP** (optionally a separate update or DLC NUP) and an output folder, then click
    **Compile / update**. The first build takes a while.
 4. Click **Open compiled game**.
 
 ### Linux
 
-1. Download **`HWAoI-Recomp-<version>-x86_64.AppImage`** and make it executable:
-   `chmod +x HWAoI-Recomp-*.AppImage`
+1. Download **`Zonai-Native-<version>-x86_64.AppImage`** and make it executable:
+   `chmod +x Zonai-Native-*.AppImage`
 2. Run it, choose your game NUP and an output folder, then click **Compile / update**.
-3. Click **Open compiled game**. The output folder also holds a launcher script you can add to Steam as a
-   non-Steam game.
+3. Click **Open compiled game**. The output folder also holds `zonai-native.sh`, which starts the game without the
+   compiler; add it to Steam as a non-Steam game to play from Steam or Game Mode.
+
+The AppImage needs glibc 2.34 or newer (SteamOS 3, Ubuntu 22.04, Debian 12, Fedora 35 and later).
 
 To update, run the new release against the same output folder: saves, settings and finished work are kept.
 
@@ -50,7 +53,7 @@ To update, run the new release against the same output folder: saves, settings a
 | GPU | Vulkan 1.3 with `VK_EXT_external_memory_host` (current NVIDIA, AMD and Intel drivers; RADV on Linux). 8 GiB VRAM plays at 1440p. |
 | RAM | 16 GiB minimum, 32 GiB recommended |
 | Disk | 20 GiB free for the output folder; keep the NUP where it is after compiling |
-| OS | Windows 10/11 x64, or Linux x86-64 with kernel 6.7 or newer |
+| OS | Windows 10/11 x64, or Linux x86-64 with kernel 6.7 or newer and glibc 2.34 or newer |
 
 ## Playing
 
@@ -123,7 +126,7 @@ Resource preparation, C generation, compiling/linking and launching are separate
 
 ## Reporting bugs
 
-Open an [issue](https://github.com/fgabe/hwaoi-recomp/issues) with your OS, CPU, GPU and driver, the resolution and
+Open an [issue](https://github.com/fgabe/zonai-native/issues) with your OS, CPU, GPU and driver, the resolution and
 frame-rate setting, where it happened, and the relevant part of the runtime log. Never attach game files, keys or
 screenshots of the game. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -135,7 +138,7 @@ screenshots of the game. See [CONTRIBUTING.md](CONTRIBUTING.md).
   loading stutter, memory work for 16 GiB PCs, update/DLC support, two-player co-op.
 - **[ripps818](https://github.com/ripps818)** — resolution and UI canvas, SMAA, HDR10, FSR and Linux improvements.
 - **[PrimeWalkerVN](https://github.com/PrimeWalkerVN)** — recorder compatibility on affected AMD GPUs.
-- **[fgabe](https://github.com/fgabe)** — Linux port, audio, VRAM and memory work, this fork.
+- **[fgabe](https://github.com/fgabe)** — Zonai Native: Linux port and AppImage, audio, VRAM and memory work.
 - **[DKB Recomp](https://github.com/Lucas-blip-png/dkb-pc-recomp)** by Lucas-blip-png — the recompiler, runtime,
   Vulkan/NVN layer and shader translator this project is built on (pinned in [config/upstream.json](config/upstream.json)).
 - **[Savage Wind Recomp](https://github.com/Revivedx/SavageWindRecomp)** — menu adaptations and frame generation driver.
