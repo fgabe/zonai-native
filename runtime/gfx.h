@@ -24,6 +24,8 @@ uint64_t gfx_vsync_ticks(void);                            // ticks since start
 uint64_t gfx_vsync_time_ns(uint64_t tick);                 // kern_now_ns() time of a tick (pacing)
 double gfx_window_refresh_hz(void);                        // refresh rate of the window's monitor; 0 unknown
 int gfx_window_focused(void);
+int gfx_window_background_quiet(void);   // out of focus with TOTK_BACKGROUND_MUTE or _PAUSE: the mixer fades out
+void gfx_window_background_hold(void);  // TOTK_BACKGROUND_PAUSE: waits while the window is out of focus
 
 // ---- shader service client (gfx_shader.c)
 enum { GFX_STAGE_VS, GFX_STAGE_TCS, GFX_STAGE_TES, GFX_STAGE_GS, GFX_STAGE_FS, GFX_STAGE_CS };

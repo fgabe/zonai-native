@@ -117,6 +117,9 @@
 # in front again. 0: it pauses when its window loses focus, as it does on the Switch when Home is pressed; a load
 # interrupted that way can stop for good. Read at each focus change.
 # assume_focus = 1
+# 1: the game waits at its next frame, silent, while its window is out of focus, and resumes when it is in front
+# again; loading goes on meanwhile. Independent of assume_focus.
+# background_pause = 0
 # Performance overlay in the top right corner: off, fps, or full (frame rate, mean and longest frame time). F10
 # cycles the modes in game, as do both stick clicks (L3 + R3) on a controller.
 # perf_overlay = off
@@ -173,6 +176,8 @@
 # audio_prefill_ms = 20
 # Volume in percent (0 to 100), on top of the game's own. Changes while the game runs take effect at once.
 # volume = 100
+# 1: no sound while the window is out of focus (a short fade each way).
+# background_mute = 1
 
 [input]
 # Gamepad motion controls (0 = off) and vibration (0 = off).

@@ -947,11 +947,14 @@ static void sleep_until(uint64_t deadline) {
 // NVNwindowAcquireTextureResult nvnWindowAcquireTexture(NVNwindow *w, NVNsync *s, int *index): blocks here, not in the
 // present, until the image's previous present plus one period has passed (the game often presents with a lock held).
 // That is the time the next frame goes to the display, so the image is free as soon as that time is reached.
+// TOTK_BACKGROUND_PAUSE holds the game here, at a frame boundary, while the window is out of focus
+// (gfx_window_background_hold); on return the pacer restarts from now, as after any gap of a period or more.
 NVN_API(nvnWindowAcquireTexture) {
     win_t *o = arg_p(c, 0);
     sync_t *s = arg_p(c, 1);
     int *out = arg_p(c, 2);
     NVN_BLOCKING();
+    gfx_window_background_hold();
     int idx = o->active ? o->next++ % o->active : 0;
     *out = idx;
     uint64_t at = idx < 4 ? o->avail[idx] : 0;

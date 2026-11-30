@@ -57,6 +57,27 @@ void gfx_window_focus_changed(int in) {
     rt_log("gfx: window %s the focus", in ? "gained" : "lost");
 }
 
+// TOTK_BACKGROUND_MUTE and TOTK_BACKGROUND_PAUSE (live settings, the Sound and Game tabs): what the host does while the
+// window is out of focus, independent of what the game hears through nn::oe (TOTK_ASSUME_FOCUS). Mute: the mixer
+// fades its output to silence (audio_mixer.c). Pause: the game's next nvnWindowAcquireTexture waits for the focus, so
+// its main loop stops at a frame boundary; its other threads (loaders, audio) run on, and pausing mutes too, since the
+// game's voices keep playing. A test run's background window (TOTK_BACKGROUND_WINDOW) is never paused.
+int gfx_window_background_quiet(void) {
+    return !g_focused && (cfg_bool("TOTK_BACKGROUND_MUTE") || cfg_bool("TOTK_BACKGROUND_PAUSE"));
+}
+
+static int background_paused(void) {
+    return !g_focused && cfg_bool("TOTK_BACKGROUND_PAUSE") && !(cfg_get("TOTK_BACKGROUND_WINDOW") && atoi(cfg_get("TOTK_BACKGROUND_WINDOW")));
+}
+
+void gfx_window_background_hold(void) {
+    if (!background_paused()) return;
+    uint64_t t0 = kern_now_ns();
+    rt_log("gfx: paused while the window is out of focus");
+    while (background_paused()) plat_sleep_ms(16);
+    rt_log("gfx: resumed after %.1f s in the background", (double)(kern_now_ns() - t0) / 1e9);
+}
+
 // The window was closed: the process ends with it, as in MNG, once a save Commit still running in the background is
 // done.
 void gfx_window_closed(void) {

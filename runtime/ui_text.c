@@ -159,8 +159,15 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                   "keyboard stays quiet until the window is in front again. Off, it pauses when its "
                                   "window loses focus, as on the Switch when Home is pressed; a load interrupted that "
                                   "way can stop for good.",
+    [UI_MENU_BACKGROUND_PAUSE] = "Pause in background",
+    [UI_MENU_BACKGROUND_PAUSE_DESC] = "Holds the game at its next frame while you are in another window, and silences "
+                                      "it. Loading continues meanwhile. The game resumes when its window is in "
+                                      "front again.",
 
     [UI_MENU_VOLUME] = "Volume", [UI_MENU_VOLUME_DESC] = "Master volume of the game.",
+    [UI_MENU_BACKGROUND_MUTE] = "Mute in background",
+    [UI_MENU_BACKGROUND_MUTE_DESC] = "Silences the game while you are in another window; the sound fades back in "
+                                     "when its window is in front again.",
 
     [UI_MENU_MOTION] = "Motion controls", [UI_MENU_MOTION_DESC] = "Aiming with the controller's gyroscope.",
     [UI_MENU_RUMBLE_STRENGTH] = "Vibration strength",
@@ -483,8 +490,15 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                                   "действует, пока окно не вернётся на передний план. Выключено: игра встаёт на паузу, "
                                   "когда окно теряет фокус, как на Switch при нажатии Home; прерванная так загрузка "
                                   "может остановиться насовсем.",
+    [UI_MENU_BACKGROUND_PAUSE] = "Пауза в фоне",
+    [UI_MENU_BACKGROUND_PAUSE_DESC] = "Останавливает игру на следующем кадре и выключает звук, пока вы в другом окне. "
+                                      "Загрузка при этом продолжается. Игра продолжится, когда окно вернётся на "
+                                      "передний план.",
 
     [UI_MENU_VOLUME] = "Громкость", [UI_MENU_VOLUME_DESC] = "Общая громкость игры.",
+    [UI_MENU_BACKGROUND_MUTE] = "Без звука в фоне",
+    [UI_MENU_BACKGROUND_MUTE_DESC] = "Выключает звук игры, пока вы в другом окне; звук плавно вернётся, когда окно "
+                                     "снова окажется на переднем плане.",
 
     [UI_MENU_MOTION] = "Управление движением", [UI_MENU_MOTION_DESC] = "Прицеливание гироскопом контроллера.",
     [UI_MENU_RUMBLE_STRENGTH] = "Сила вибрации",
@@ -827,8 +841,12 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_MODE_HANDHELD] = "掌机模式",
     [UI_MENU_ASSUME_FOCUS] = "切出窗口后继续运行",
     [UI_MENU_ASSUME_FOCUS_DESC] = "开启时，切到其他窗口后游戏继续运行，键盘输入在切回时恢复。关闭时，窗口失焦会暂停游戏，加载中暂停可能导致加载卡住。",
+    [UI_MENU_BACKGROUND_PAUSE] = "后台暂停",
+    [UI_MENU_BACKGROUND_PAUSE_DESC] = "切到其他窗口时，游戏停在下一帧并静音，加载仍会继续。切回游戏窗口后恢复运行。",
     [UI_MENU_VOLUME] = "总音量",
     [UI_MENU_VOLUME_DESC] = "调整整个游戏的音量。",
+    [UI_MENU_BACKGROUND_MUTE] = "后台静音",
+    [UI_MENU_BACKGROUND_MUTE_DESC] = "切到其他窗口时游戏静音，切回后声音会渐渐恢复。",
     [UI_MENU_MOTION] = "体感控制",
     [UI_MENU_MOTION_DESC] = "使用手柄陀螺仪瞄准。",
     [UI_MENU_RUMBLE_STRENGTH] = "振动强度",

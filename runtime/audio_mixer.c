@@ -25,6 +25,7 @@
 #include <SDL3/SDL.h>
 
 #include "cfg.h"
+#include "gfx.h"   // gfx_window_background_quiet
 #include "audio_effects.h"
 #include "audio_reverb.h"
 #include "audren.h"
@@ -34,6 +35,7 @@
 #define MAX_FRAME 1024
 #define RING_FRAMES 16384            // stereo frames, about 340 ms at 48 kHz
 #define QUEUE_SLACK_MS 40            // queued audio above the target plus the device's request that ring_pull skips
+#define BG_FADE_MS 100                // background mute: fade out and back in over this long
 #define STALL_MS 50                  // the device took nothing this long (at least 4 periods): the timer paces
 #define SPLITTER_UNUSED 0xffffffffu
 #define dm_guest_write_prepare(p, n) ((void)(p), (void)(n))   // guest memory is plain host memory on Windows
@@ -64,6 +66,7 @@ typedef struct Mixer {
     float voice_scratch[6][MAX_FRAME], filter_scratch[MAX_FRAME], output_scratch[MAX_FRAME * 2];
     double level_sum, level_peak; uint64_t level_count, level_frames; int first_sound_logged;
     int prefill;                                   // render blocks
+    float bg_gain;                                 // background mute fade, 0..1 (render thread; starts at 0: fades in)
 } Mixer;
 
 static _Atomic float device_volume = 1.0f;
@@ -265,6 +268,7 @@ static void level_note(AudioRenderer *r, Mixer *m, const float *lr, int frames) 
 void audio_mixer_open(AudioRenderer *r) {
     Mixer *m = calloc(1, sizeof *m);
     if (!m) rt_fatal("audio mixer allocation");
+    m->bg_gain = 1.0f;
     m->frame = r->param.sample_count;
     m->nbuf = r->param.mix_buffer_count;
     m->rate = r->param.sample_rate;
@@ -797,6 +801,10 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
     memset(lr, 0, sizeof(float) * 2 * (size_t)frames);
     if (sink && sink->input_count >= 1 && sink->input_count <= 6) {
         const float gain = host_volume() * atomic_load(&device_volume) * (r->mixes[0].in_use ? r->mixes[0].volume : 1.0f);
+        // Background mute (gfx_window_background_quiet): a linear fade of BG_FADE_MS each way, so leaving and
+        // returning to the window does not click.
+        const float bg_target = gfx_window_background_quiet() ? 0.0f : 1.0f;
+        const float bg_step = 1000.0f / ((float)(m->rate > 0 ? m->rate : 48000) * BG_FADE_MS);
         const float *ch[6] = {0};
         for (uint32_t c = 0; c < sink->input_count; c++) if (sink->inputs[c] >= 0 && sink->inputs[c] < m->nbuf) ch[c] = mixbuf(m, sink->inputs[c]);
         for (int k = 0; k < frames; k++) {
@@ -808,7 +816,9 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                 rr = ff * (ch[1] ? ch[1][k] : 0) + cf * C + sf * (ch[5] ? ch[5][k] : 0);
             } else if (sink->input_count >= 2) { l = ch[0] ? ch[0][k] : 0; rr = ch[1] ? ch[1][k] : 0; }
             else l = rr = ch[0] ? ch[0][k] : 0;
-            l *= gain; rr *= gain;
+            if (m->bg_gain != bg_target)
+                m->bg_gain = bg_target > m->bg_gain ? fminf(bg_target, m->bg_gain + bg_step) : fmaxf(bg_target, m->bg_gain - bg_step);
+            l *= gain * m->bg_gain; rr *= gain * m->bg_gain;
             lr[2 * k] = l > 1 ? 1 : l < -1 ? -1 : l; lr[2 * k + 1] = rr > 1 ? 1 : rr < -1 ? -1 : rr;
         }
     } else if (!sink && !circular) report_once(m, 5, "no device sink in use", r->param.sink_count);
