@@ -43,7 +43,7 @@ class CompilerFrontendTests(unittest.TestCase):
 
     def test_standalone_preflight_and_extraction_use_the_same_exact_package(self):
         with tempfile.TemporaryDirectory() as temp:
-            folder = Path(temp);path, expected, payloads = self.standalone(folder)
+            folder = Path(temp).resolve();path, expected, payloads = self.standalone(folder)
             original = path.read_bytes()
             with patch.object(backend, "nup_profile", return_value=expected):
                 identity = backend.inspect_nup(path)
@@ -55,7 +55,7 @@ class CompilerFrontendTests(unittest.TestCase):
 
     def test_wrong_module_and_resource_hashes_refuse_before_extraction(self):
         with tempfile.TemporaryDirectory() as temp:
-            folder = Path(temp);path, expected, _ = self.standalone(folder)
+            folder = Path(temp).resolve();path, expected, _ = self.standalone(folder)
             for what, bad in (("modules", {**expected, "exefs_sha256": {**expected["exefs_sha256"], "main": "0" * 64}}),
                               ("resources", {**expected, "romfs_inventory": {**expected["romfs_inventory"], "sha256": "0" * 64}})):
                 output = folder / what
@@ -66,7 +66,7 @@ class CompilerFrontendTests(unittest.TestCase):
 
     def test_payload_hash_is_still_checked_after_table_identity_passes(self):
         with tempfile.TemporaryDirectory() as temp:
-            folder = Path(temp);path, expected, _ = self.standalone(folder)
+            folder = Path(temp).resolve();path, expected, _ = self.standalone(folder)
             with backend.Nup(path) as archive: offset = archive.files[0].offset
             raw = bytearray(path.read_bytes());raw[offset] ^= 1;path.write_bytes(raw)
             with patch.object(backend, "nup_profile", return_value=expected):
@@ -89,7 +89,7 @@ class CompilerFrontendTests(unittest.TestCase):
 
     def test_valid_bundle_tamper_missing_tool_and_path_escape(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp) / "compiler"
+            root = Path(temp).resolve() / "compiler"
             root.mkdir()
             manifest = self.bundle(root)
             self.assertEqual(backend.bundle_check(root)["source_revision"], "synthetic")
@@ -114,7 +114,7 @@ class CompilerFrontendTests(unittest.TestCase):
 
     def test_output_never_overwrites_user_files_bundle_or_source(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             bundle = root / "compiler"
             bundle.mkdir()
             nup = root / "my-source.nup"
@@ -137,7 +137,7 @@ class CompilerFrontendTests(unittest.TestCase):
 
     def test_malformed_nup_is_read_only(self):
         with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / "bad.nup"
+            path = Path(temp).resolve() / "bad.nup"
             data = b"not a supported game package" * 8
             path.write_bytes(data)
             with self.assertRaises(ValueError):

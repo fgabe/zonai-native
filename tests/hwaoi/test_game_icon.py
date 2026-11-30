@@ -132,7 +132,7 @@ class BuildEdgeTests(unittest.TestCase):
             self.assertIn("build out/obj/game_icon.o: rc out/game_icon.rc | icon$ dir/game.ico", text)
             self.assertIn("@$out.rsp", text)
             self.assertNotIn('"$out', text)   # Ninja already quotes $out; extra quotes split the name (1.0.0 bug)
-            self.assertIn("build out/Hyrule$ Warriors$ AOI$ Recomp$ Optimized.exe: link", text)
+            self.assertIn("build out/Zonai$ Native.exe: link", text)
             self.assertIn(out / "obj" / "game_icon.o", objs["runtime"])
             self.assertEqual((out / "game_icon.rc").read_text(encoding="utf-8"), f'1 ICON "{icon.resolve().as_posix()}"\n')
 

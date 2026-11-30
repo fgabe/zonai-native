@@ -24,7 +24,7 @@ class CompilerCacheTests(unittest.TestCase):
 
     def test_sync_keeps_mtimes_backs_up_changes_and_removes_only_managed_files(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp); bundle = root / "bundle"; out = root / "output"
+            root = Path(tmp).resolve(); bundle = root / "bundle"; out = root / "output"
             files = {"source/runtime/a.c": self.put(bundle, "source/runtime/a.c", b"first")}
             dest = lambda p: Path(p).relative_to("source")
             cache.synchronize(bundle, out, files, dest, Path("work/backups/one"))
@@ -48,7 +48,7 @@ class CompilerCacheTests(unittest.TestCase):
 
     def test_stable_tool_paths_and_identity_change_on_repair(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp); bundle = root / "bundle"; out = root / "output"
+            root = Path(tmp).resolve(); bundle = root / "bundle"; out = root / "output"
             files = {p: self.put(bundle, p) for p in (host.CLANG, "deps/include/a.h", host.NINJA)}
             stamp = cache.prepare_tools(bundle, out, {"files": files}, Path("work/backups/one"))
             first = stamp.read_bytes(); mtime = stamp.stat().st_mtime_ns
@@ -61,7 +61,7 @@ class CompilerCacheTests(unittest.TestCase):
 
     def test_resource_cache_rechecks_changed_bytes_and_rejects_wrong_source(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp); folder = root / "cache"; nup = root / "source.nup"
+            root = Path(tmp).resolve(); folder = root / "cache"; nup = root / "source.nup"
             nup.write_bytes(b"owned source"); self.put(folder, "cache.bin", b"ABCD")
             identity = {"header": "h", "toc": "t", "size": nup.stat().st_size}; exefs = {"main": "m"}
             data = {"status": "pass", "storage": "nup-cache-v1", "exefs_sha256": exefs,
@@ -81,7 +81,7 @@ class CompilerCacheTests(unittest.TestCase):
     @unittest.skipUnless(host.SUPPORTED, "Windows or Linux file locking")
     def test_lock_is_exclusive_and_released_after_worker_dies(self):
         with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp)
+            out = Path(tmp).resolve()
             command = [sys.executable, "-c", "import sys;from pathlib import Path;from compiler.cache import workspace_lock;"
                        "\nwith workspace_lock(Path(sys.argv[1])):\n print('locked',flush=True);sys.stdin.read()", str(out)]
             process = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -99,7 +99,7 @@ class CompilerCacheTests(unittest.TestCase):
     @unittest.skipUnless(host.SUPPORTED, "Windows x64 or Linux x86-64 compiler workflow")
     def test_repeated_build_source_update_corruption_and_failed_build_resume(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp); bundle = root / "bundle"; out = root / "game"; nup = root / "source.nup"
+            root = Path(tmp).resolve(); bundle = root / "bundle"; out = root / "game"; nup = root / "source.nup"
             nup.write_bytes(b"owned source package fixture")
             names = ("source/tools/hwaoi.py", "source/tools/hostmem.py", "source/tools/check_content.py", "source/recomp/gen.py",
                      "source/runtime/a.c", host.CLANG, "deps/include/a.h", host.NINJA, *host.GAME_LIBS,
