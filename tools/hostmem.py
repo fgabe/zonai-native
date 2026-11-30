@@ -40,8 +40,40 @@ def _job_headroom():
     return None
 
 
+def _meminfo():
+    """/proc/meminfo in bytes ({} where it cannot be read)."""
+    try:
+        with open('/proc/meminfo', encoding='ascii') as f:
+            return {k: int(v.split()[0]) * 1024 for k, v in (line.split(':', 1) for line in f) if v.split()}
+    except (OSError, ValueError):
+        return {}
+
+
+def _cgroup_headroom():
+    """Linux: what this process's cgroup v2 memory limit still allows; None without a limit."""
+    try:
+        with open('/proc/self/cgroup', encoding='ascii') as f:
+            path = next((line.strip().split('::', 1)[1] for line in f if line.startswith('0::')), None)
+        if path is None:
+            return None
+        base = '/sys/fs/cgroup' + path.rstrip('/')
+        with open(base + '/memory.max', encoding='ascii') as f:
+            limit = f.read().strip()
+        if limit == 'max':
+            return None
+        with open(base + '/memory.current', encoding='ascii') as f:
+            return max(0, int(limit) - int(f.read().strip()))
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def available_ram():
-    """Physical memory not in use right now, capped by the job memory limit if there is one. None off Windows."""
+    """Physical memory not in use right now, capped by the job (Windows) or cgroup (Linux) memory limit if there is
+    one. None where it cannot be read."""
+    if sys.platform.startswith('linux'):
+        free = _meminfo().get('MemAvailable')
+        headroom = _cgroup_headroom()
+        return free if headroom is None or free is None else min(free, headroom)
     if sys.platform != 'win32':
         return None
     status = _MemStatus()
@@ -53,7 +85,19 @@ def available_ram():
 
 
 def available_commit():
-    """System commit headroom, capped by this process's job limit; None off Windows."""
+    """System commit headroom, capped by this process's job limit. Linux has one only under strict overcommit
+    (vm.overcommit_memory=2); otherwise, and off Windows and Linux, None."""
+    if sys.platform.startswith('linux'):
+        try:
+            with open('/proc/sys/vm/overcommit_memory', encoding='ascii') as f:
+                if f.read().strip() != '2':
+                    return None
+        except OSError:
+            return None
+        info = _meminfo()
+        if 'CommitLimit' not in info or 'Committed_AS' not in info:
+            return None
+        return max(0, info['CommitLimit'] - info['Committed_AS'])
     if sys.platform != 'win32':
         return None
     status = _MemStatus()
