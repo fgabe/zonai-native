@@ -351,7 +351,10 @@ static void flip_locked(void) {
 static int pair_wanted(void) {
     static int knob = -2, told = -1;
     if (!vk_fg_fsr_wanted()) return 0;
-    if (knob == -2) knob = rt_knob("FG_PAIR", "-1");
+    if (knob == -2) {
+        const char *e = cfg_get("TOTK_FG_PAIR");   // not rt_knob: unset is a third answer here
+        knob = e && *e ? strcmp(e, "0") != 0 : -1;
+    }
     double hz = gfx_window_refresh_hz();
     int on = knob >= 0 ? knob != 0 : hz >= 100;
     if (on != told) {
