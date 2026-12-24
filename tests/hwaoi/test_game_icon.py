@@ -123,7 +123,7 @@ class BuildEdgeTests(unittest.TestCase):
             # DEPS set (as for a real --toolchain build) so the flags need no system VMA and nothing is fetched.
             deps = root / "deps"
             (deps / "include").mkdir(parents=True)
-            with patch.multiple(build_game, ROOT=root, MAIN_ROOT=root, ICON=icon, WIN=True, DEPS=deps,
+            with patch.multiple(build_game, ROOT=root, MAIN_ROOT=root, ICON=icon, WIN=True, EXE="Zonai Native.exe", DEPS=deps,
                                 VMA_LOCAL=root / "no-fetch"), \
                     patch.object(build_game, "runtime_sources", side_effect=lambda *args: []), \
                     patch.object(build_game, "vma_include", side_effect=lambda: deps / "include"):
