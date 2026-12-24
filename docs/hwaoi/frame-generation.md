@@ -19,7 +19,7 @@ and the interpolated frame is made at every present. Without the variable none o
 - **Colour, output**: the present's sRGB -> UNORM crop copy (`encoded_source`) is the colour input; `vk_fg_record`
   records the SDK's prepare, optical flow and interpolation on the present's command buffer, which is ordered before
   the next frame's replay by `vk_present_drain`.
-- **Reset**: no history after a frame without a scene, camera or HUD-less image, on a cut (10 m jump, ~35 degree turn)
+- **Reset**: no history after a frame without a scene, camera or HUD-less image, on a cut (10 m jump, ~5 degree turn in one frame)
   or when the motion pass had no previous camera.
 - Measured 2026-11-22, 2560x1440, RTX 3070 Ti: ~10,000 frames generated in a 3.5-minute scripted battle run, 0 missed
   for HUD-less image or size, the game still at 60 drawn fps with the interpolation recorded every frame. 877 frames

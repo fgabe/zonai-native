@@ -41,7 +41,7 @@
 #define COPY_FS_PREFIX 0x207cu          // its copy back into the output image (top 16 bits of the SPIR-V hash)
 #define METERS_PER_UNIT 0.01f           // world units are likely centimetres (near plane 64, far 210000)
 #define CUT_UNITS 1000.0                // 10 m
-#define CUT_DOT 0.82                    // ~35 degrees
+#define CUT_DOT 0.996                   // ~5 degrees: a full-stick turn is 3.3 a game step; skipped steps (6.5, 9.8) only blend into ghosts
 
 typedef struct {
     VkImage img;
