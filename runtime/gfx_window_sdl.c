@@ -27,7 +27,6 @@
 #include "ui/menu.h"
 #include "vk.h"
 #include "platform/platform.h"
-#include "ui/aod_game_icon.h"
 
 static SDL_Window *g_win;
 static uint32_t g_ev_base;               // SDL_RegisterEvents: the user events below
@@ -261,14 +260,6 @@ static void open_window(void *arg) {
     if (!g_win) {
         rt_log("gfx: SDL_CreateWindow failed (%s)", SDL_GetError());
         return;
-    }
-    // The window's icon where the desktop takes one from the window (X11, Wayland compositors with the toplevel icon
-    // protocol); elsewhere the desktop file named by the app id gives it.
-    SDL_Surface *icon = SDL_CreateSurfaceFrom(AOD_GAME_ICON_W, AOD_GAME_ICON_H, SDL_PIXELFORMAT_RGBA32,
-                                              (void *)aod_game_icon, AOD_GAME_ICON_W * 4);
-    if (icon) {
-        SDL_SetWindowIcon(g_win, icon);
-        SDL_DestroySurface(icon);
     }
     set_pixel_size(w, h);   // w x h were window units; the setting is in pixels
     density_update();
