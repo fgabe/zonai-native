@@ -42,6 +42,7 @@
 #include "vk.h"
 #include "vk_dlss.h"
 #include "vk_ffx.h"
+#include "vk_charmv.h"
 #include "vk_fg.h"
 
 #define BLOOM_FS_PREFIX 0xea72u          // the first bloom pass (top 16 bits of its SPIR-V hash, as passes.txt shows)
@@ -222,6 +223,7 @@ static void frame_begin(void) {
     __atomic_store_n(&T.presents, 0, __ATOMIC_RELAXED);
     if (!T.done) {
         T.missed++;
+        vk_charmv_drop();
         // a jittered frame that FSR did not resolve shakes on screen: no jitter for a second
         if (T.jit_used) T.hold = 60, T.holds++;
         T.jit_ok = 0, T.reset = 1;
@@ -257,6 +259,11 @@ void vk_temporal_pass(VkExec *ex) {
         if (!T.armed || T.color.image != c[0].image) T.cam_ok = 0;
         T.color = c[0], T.depth = *z, T.armed = 1;
     }
+}
+
+int vk_temporal_gbuffer(const VkExec *ex) {
+    return T.gbuf && !T.done && ex->pass_ncolor == 3 && ex->color[0].format == FMT_T0 && ex->depth.width == T.gw &&
+           ex->depth.height == T.gh;
 }
 
 // ---------------------------------------------------------------- work images, motion pass
@@ -304,7 +311,7 @@ static int size_for(VkCommandBuffer cb, uint32_t w, uint32_t h, uint32_t ow, uin
     VkImageUsageFlags u = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                           VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     int upscaler = backend() != BACKEND_FG;   // frame generation alone: the motion vectors and the depth copy only
-    if (!image2d(w, h, VK_FORMAT_R16G16_SFLOAT, u, &T.mv) || !image2d(w, h, VK_FORMAT_R32_SFLOAT, u, &T.zcopy) ||
+    if (!image2d(w, h, VK_FORMAT_R16G16_SFLOAT, u | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, &T.mv) || !image2d(w, h, VK_FORMAT_R32_SFLOAT, u, &T.zcopy) ||
         (upscaler && !image2d(ow, oh, VK_FORMAT_R16G16B16A16_SFLOAT, u, &T.out)) ||
         (upscaler && !hdr && !image2d(w, h, VK_FORMAT_R16G16B16A16_SFLOAT, u, &T.cin)) ||
         !image2d(w, h, VK_FORMAT_R32_SFLOAT, u, &T.zprev) || !image2d(w, h, VK_FORMAT_R8_UNORM, u, &T.bias) ||
@@ -519,6 +526,7 @@ static int scene_end(VkExec *ex, uint32_t ow, uint32_t oh, int hdr) {
                                                z->level, z->base_layer, 1, 0)
                          : VK_NULL_HANDLE;
     T.moving = T.dlss_moving = mv_pass(ex, zv, sv, w, h, T.ux, T.uy);
+    vk_charmv_resolve(ex, T.mv.view, T.zcopy.view, T.samp, w, h);
     if (!T.dlss_moving) {
         if (!T.cam_ok) T.nocam++;
         if (!T.cam_ok || !T.prev_ok) T.reset = 1;   // TEMPORAL_MV=0 (a test) keeps the history

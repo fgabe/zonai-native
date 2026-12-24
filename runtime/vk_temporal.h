@@ -35,6 +35,7 @@ typedef struct {
     uint64_t serial;     // +1 per motion pass: the same value at two presents means no new scene in between
 } VkTemporalScene;
 int vk_temporal_scene(VkTemporalScene *out);
+int vk_temporal_gbuffer(const VkExec *ex);   // the pass being recorded is the scene's G-buffer pass
 uint64_t vk_temporal_spirv_hash(const GfxShader *s);   // FNV-1a of the SPIR-V (passes.txt's names), cached
 // vk_exec_draw.c: bytes [off, off + n) of the uniform block bound at slot (c3 = 0) of stage as the replay sees it now;
 // 0 when unbound or too short

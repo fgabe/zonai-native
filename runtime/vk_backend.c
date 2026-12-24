@@ -30,6 +30,7 @@
 #include "nvn_api.h"
 #include "vk.h"
 #include "vk_exec.h"
+#include "vk_charmv.h"
 #include "vk_fg.h"
 #include "platform/platform.h"
 
@@ -639,6 +640,7 @@ void vk_backend_shutdown(void) {
     replay_drain(DR_FINISH);
     gfx_exit_log();
     vk_present_drain();
+    vk_charmv_shutdown();
     vk_sync_shutdown();
     vk_mem_shutdown();
     vk_shutdown();

@@ -40,6 +40,11 @@ void rec_blend_equation(PFN_vkCmdSetColorBlendEquationEXT fn, VkCommandBuffer cb
 void rec_write_mask(PFN_vkCmdSetColorWriteMaskEXT fn, VkCommandBuffer cb, uint32_t first, uint32_t n,
                     const VkColorComponentFlags *v);
 
+// Transform feedback around one draw (vk_charmv.c): buffer 0 = [off, off + size) of buf, then begin; and the end.
+void rec_capture(PFN_vkCmdBindTransformFeedbackBuffersEXT bind, PFN_vkCmdBeginTransformFeedbackEXT begin, VkCommandBuffer cb,
+                 VkBuffer buf, VkDeviceSize off, VkDeviceSize size);
+void rec_capture_end(PFN_vkCmdEndTransformFeedbackEXT end, VkCommandBuffer cb);
+
 #define REC_CMDS(X)                                                                                                       \
     X(BeginQuery, (VkCommandBuffer cb, VkQueryPool p, uint32_t q, VkQueryControlFlags f), (cb, p, q, f))                  \
     X(BeginRendering, (VkCommandBuffer cb, const VkRenderingInfo *ri), (cb, ri))                                          \

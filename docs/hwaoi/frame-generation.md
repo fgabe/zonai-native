@@ -1,6 +1,6 @@
 # Frame generation (AMD FSR 3 frame interpolation)
 
-Status 2026-11-22: **step 2 done for the camera; characters need per-object motion vectors (step 2b) before step 3.**
+Status 2026-12-24: **step 2 done for the camera; the characters' own motion (step 2b) works in a battle; step 3 is open.**
 Step 1 (886cb63): the SDK and the driver build into the game. Step 2: with `HWAOI_FRAME_GEN=1` the inputs are gathered
 and the interpolated frame is made at every present (it is not yet presented at twice the rate: the frame counter
 stays at 60). Without the variable none of it runs.
@@ -38,21 +38,38 @@ result by a lenient colour-similarity test (`ffx_frameinterpolation.h`, `fGameMv
 - **Character mask (works)**: the G-buffer's stencil marks characters (player, allies, enemies, animals, held items)
   with 1 in bits 0-1, the world with 2, the sky 0 (`HWAOI_FG_VIEW=stencil`; values read from the view's colours,
   `HWAOI_TEMPORAL_CHARS=<bits>`, 0 for off). The motion pass writes it as a mask (view = 2).
-- Now (merged from Age of Decomp, not yet judged in play with FSR 3): a character pixel takes the screen-still or the
+- Now (merged from Age of Decomp): a character pixel takes the screen-still or the
   camera's motion, whichever last frame's depth confirms (temporal_mv.comp). Limbs still get no motion of their own.
 - Tried before it: characters keep only the camera's rotation (`follow`, removed): still ghosts, the camera does not
   follow rigidly. Tried: 8x8 block matching of character pixels between the two HUD-less images
   (`shaders/fg_charmv.comp`, `HWAOI_FG_CHAR_MOTION=1`, off by default): tears crowds into blocks and smears limbs and
   capes. Image matching is a dead end here.
 
-## Step 2b: per-object motion vectors for characters (next)
+## Step 2b: the characters' own motion (runtime/vk_charmv.c)
 
-Savage Wind's `mvec.c` (PR #194): every scene draw matched with the previous frame's draw and run again on the
-previous frame's inputs (constant buffers: world and bone matrices), giving exact per-pixel motion including limbs.
-Savage Wind dropped it for frame generation only because foliage draws matched the wrong previous draw. Here, use it
-only where the stencil marks characters; the world keeps the camera vectors. Work: keep last frame's constant-buffer
-bytes per matched character draw (G-buffer pass, stencil-writing draws), re-run the vertex shader with them into a
-velocity target, merge under the character mask in the motion pass. Then step 3.
+Judged in a battle with the merged motion above: the player is clean when running, turning and attacking; nearby
+enemies still smear when they and the camera move fast, because their limbs have no motion of their own.
+
+- Every G-buffer draw the stencil marks as a character is drawn a second time with the rasterizer off and its
+  `gl_Position` captured by transform feedback (`vk_pipeline_capture` patches the game's vertex shader), so bones,
+  world and camera are already applied.
+- At the scene's end each draw is matched with one of last frame's: same shader, index data and counts, then the nearest
+  by the first values of its constant blocks. Its triangles are drawn into the motion vectors from both sets of
+  positions (`shaders/fg_objmv*`), only where the scene's depth holds that surface. A draw without a match keeps the
+  motion pass's vector.
+- Not covered: geometry shaders, restarted strips, indirect draws, more than 96 MiB of positions a frame.
+- Runs only with `HWAOI_FRAME_GEN=1`; `HWAOI_FG_OBJECT_MOTION=0` turns it off. The log's `fg: characters:` line counts
+  the captured and matched draws every 600 frames.
+
+Judged 2026-12-24 at 2560x1440 on an RTX 3070 Ti, only generated frames shown, the same scripted route into a battle
+with and without it: without it nearby enemies get double heads, ghost horns and see-through bodies while the camera
+turns; with it they are solid, limbs and weapons included. 180-193 character draws a frame, 97-99% matched, up to
+26 MiB of positions. Blurred patches remain here and there in dense crowds (not traced: wrong matches between identical
+enemies, or surfaces hidden in the frame before). Names and health bars over the characters still double. The cost was
+not measured on its own.
+
+Savage Wind's `mvec.c` (PR #194) gave the idea of matching draws; it was dropped there because foliage matched the wrong
+draw. Here only characters are matched; the world keeps the camera's vectors.
 
 Goal: 60 fps game logic with one interpolated frame per pair, presented at 120 Hz. One frame at the midpoint is the
 SDK's design point and the best quality it gives. 240 Hz (three frames per pair) would need the SDK's shaders changed:

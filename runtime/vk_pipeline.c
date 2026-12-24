@@ -1870,69 +1870,10 @@ static uint32_t vs_union_missing(const VkPipeState *s, GfxShaderIo fin[32]) {
     return missing;
 }
 
-static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Layout *l, uint32_t fs_off) {
-    if (s->gs && (l->set1 || !k->geometry_input || k->geometry_input > GFX_GEOMETRY_TRIANGLES_ADJACENCY)) return VK_NULL_HANDLE;
-    VkShaderModule vm = VK_NULL_HANDLE, fm = VK_NULL_HANDLE, gm = VK_NULL_HANDLE;
-    uint64_t vw, fw;
-    const uint32_t *vcode = gfx_shader_spirv(s->vs, &vw);
-    uint32_t *vpatched = NULL, *fpatched = NULL;
-    if (!s->gs && l->set1) {   // independent layouts: outputs from the vertex shader's union
-        GfxShaderIo fin[32];
-        uint32_t missing = vs_union_missing(s, fin);
-        if (missing) {
-            uint64_t n2 = 0;
-            vpatched = spirv_add_outputs(vcode, vw, missing, fin, &n2);
-            if (!vpatched) LOG_ONCE("vk_pipeline: cannot add missing vertex outputs (mask %#x)", missing);
-            else vcode = vpatched, vw = n2;
-        }
-    }
-    if (s->fs) {
-        if (!s->gs) {
-            GfxShaderIo fin[32], vout[32];
-            uint32_t need = gfx_shader_inputs(s->fs, fin), have = gfx_shader_outputs(s->vs, vout), missing = 0;
-            for (int i = 0; i < 32; i++) {
-                if (!(need >> i & 1) || fin[i].packed) continue;
-                if (!(have >> i & 1)) missing |= 1u << i;
-                else if (vout[i].type != fin[i].type)
-                    LOG_ONCE("vk_pipeline: varying %d is type %d in the vertex stage, %d in the fragment stage", i, vout[i].type, fin[i].type);
-            }
-            if (missing && !l->set1) {
-                uint64_t n2 = 0;
-                vpatched = spirv_add_outputs(vcode, vw, missing, fin, &n2);
-                if (!vpatched) LOG_ONCE("vk_pipeline: cannot add missing vertex outputs (mask %#x)", missing);
-                else vcode = vpatched, vw = n2;
-            }
-        }
-        const uint32_t *fcode = gfx_shader_spirv(s->fs, &fw);
-        if (k->dsb) {
-            uint64_t n2 = 0;
-            uint32_t *d = spirv_dual_source(fcode, fw, &n2);
-            if (d) fcode = fpatched = d, fw = n2;
-            else LOG_ONCE("vk_pipeline: SRC1 blend factors but the fragment shader writes no colour output 1");
-        }
-        if (l->set1 || fs_off) {
-            uint32_t *r = !fcode ? NULL : l->set1 ? spirv_set(fcode, fw, 1) : spirv_rebind(fcode, fw, fs_off);
-            free(fpatched);
-            fcode = fpatched = r;
-        }
-        // A bound colour target outside the shader's output map gets write mask 0 (target_wmask)
-        if (fcode) fm = make_module(fcode, fw);
-    }
-    if (s->gs) {
-        uint64_t gw = 0;
-        const uint32_t *gcode = gfx_shader_spirv(s->gs, &gw);
-        uint32_t off = binding_span(s->vs) - 1;
-        uint32_t *patched = off && gcode ? spirv_rebind(gcode, gw, off) : NULL;
-        if (gcode && (!off || patched)) gm = make_module(patched ? patched : gcode, gw);
-        free(patched);
-    }
-    // Only a VS linked to GS uses the GS-chain dead-distance declaration policy.
-    // Plain VS/FS modules retain their original fixup path and uploaded bytes.
-    vm = make_module_linked(vcode, vw, s->gs != NULL);
-    free(vpatched), free(fpatched);
+// The pipeline of s's stages with these modules (the shaders' own, patched as the pipeline needs them).
+static VkPipeline create_stages(const VkPipeState *s, const GKey *k, VkPipelineLayout layout, VkShaderModule vm, VkShaderModule fm,
+                                VkShaderModule gm) {
     VkPipeline pipe = VK_NULL_HANDLE;
-    if (!vm || (s->fs && !fm) || (s->gs && !gm)) goto out;
-
     VkPipelineShaderStageCreateInfo stages[3];
     VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rq[3];
     const GfxShader *shaders[3] = {s->vs, s->gs, s->fs};
@@ -2008,7 +1949,7 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
                                        .stageCount = stage_count, .pStages = stages, .pVertexInputState = &vi,
                                        .pInputAssemblyState = &ia, .pViewportState = &vp, .pRasterizationState = &rs,
                                        .pMultisampleState = &ms, .pDepthStencilState = &ds, .pColorBlendState = &cb,
-                                       .pDynamicState = &dy, .layout = l->layout};
+                                       .pDynamicState = &dy, .layout = layout};
     if (k->fbl & 1) pi.flags |= VK_PIPELINE_CREATE_COLOR_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
     if (k->fbl & 2) pi.flags |= VK_PIPELINE_CREATE_DEPTH_STENCIL_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
     uint64_t p0 = perf_begin();
@@ -2022,6 +1963,73 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
     } else {
         perf_count(PERF_CNT_PIPE_BUILT);
     }
+    return pipe;
+}
+
+static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Layout *l, uint32_t fs_off) {
+    if (s->gs && (l->set1 || !k->geometry_input || k->geometry_input > GFX_GEOMETRY_TRIANGLES_ADJACENCY)) return VK_NULL_HANDLE;
+    VkShaderModule vm = VK_NULL_HANDLE, fm = VK_NULL_HANDLE, gm = VK_NULL_HANDLE;
+    uint64_t vw, fw;
+    const uint32_t *vcode = gfx_shader_spirv(s->vs, &vw);
+    uint32_t *vpatched = NULL, *fpatched = NULL;
+    if (!s->gs && l->set1) {   // independent layouts: outputs from the vertex shader's union
+        GfxShaderIo fin[32];
+        uint32_t missing = vs_union_missing(s, fin);
+        if (missing) {
+            uint64_t n2 = 0;
+            vpatched = spirv_add_outputs(vcode, vw, missing, fin, &n2);
+            if (!vpatched) LOG_ONCE("vk_pipeline: cannot add missing vertex outputs (mask %#x)", missing);
+            else vcode = vpatched, vw = n2;
+        }
+    }
+    if (s->fs) {
+        if (!s->gs) {
+            GfxShaderIo fin[32], vout[32];
+            uint32_t need = gfx_shader_inputs(s->fs, fin), have = gfx_shader_outputs(s->vs, vout), missing = 0;
+            for (int i = 0; i < 32; i++) {
+                if (!(need >> i & 1) || fin[i].packed) continue;
+                if (!(have >> i & 1)) missing |= 1u << i;
+                else if (vout[i].type != fin[i].type)
+                    LOG_ONCE("vk_pipeline: varying %d is type %d in the vertex stage, %d in the fragment stage", i, vout[i].type, fin[i].type);
+            }
+            if (missing && !l->set1) {
+                uint64_t n2 = 0;
+                vpatched = spirv_add_outputs(vcode, vw, missing, fin, &n2);
+                if (!vpatched) LOG_ONCE("vk_pipeline: cannot add missing vertex outputs (mask %#x)", missing);
+                else vcode = vpatched, vw = n2;
+            }
+        }
+        const uint32_t *fcode = gfx_shader_spirv(s->fs, &fw);
+        if (k->dsb) {
+            uint64_t n2 = 0;
+            uint32_t *d = spirv_dual_source(fcode, fw, &n2);
+            if (d) fcode = fpatched = d, fw = n2;
+            else LOG_ONCE("vk_pipeline: SRC1 blend factors but the fragment shader writes no colour output 1");
+        }
+        if (l->set1 || fs_off) {
+            uint32_t *r = !fcode ? NULL : l->set1 ? spirv_set(fcode, fw, 1) : spirv_rebind(fcode, fw, fs_off);
+            free(fpatched);
+            fcode = fpatched = r;
+        }
+        // A bound colour target outside the shader's output map gets write mask 0 (target_wmask)
+        if (fcode) fm = make_module(fcode, fw);
+    }
+    if (s->gs) {
+        uint64_t gw = 0;
+        const uint32_t *gcode = gfx_shader_spirv(s->gs, &gw);
+        uint32_t off = binding_span(s->vs) - 1;
+        uint32_t *patched = off && gcode ? spirv_rebind(gcode, gw, off) : NULL;
+        if (gcode && (!off || patched)) gm = make_module(patched ? patched : gcode, gw);
+        free(patched);
+    }
+    // Only a VS linked to GS uses the GS-chain dead-distance declaration policy.
+    // Plain VS/FS modules retain their original fixup path and uploaded bytes.
+    vm = make_module_linked(vcode, vw, s->gs != NULL);
+    free(vpatched), free(fpatched);
+    VkPipeline pipe = VK_NULL_HANDLE;
+    if (!vm || (s->fs && !fm) || (s->gs && !gm)) goto out;
+
+    pipe = create_stages(s, k, l->layout, vm, fm, gm);
 out:
     if (vm) vkDestroyShaderModule(P.device, vm, NULL);
     if (fm) vkDestroyShaderModule(P.device, fm, NULL);
@@ -2054,6 +2062,67 @@ typedef struct { uint32_t kind, missing; const GfxShader *vs; uint8_t clamp, pol
 typedef struct { uint32_t kind; uint8_t dsb, samples, a2c, pad; const GfxShader *fs; } FsKey;
 typedef struct { uint32_t kind; uint8_t n_color, samples, a2c, logic_op, blend_en, pad[3]; uint32_t color[8], depth, stencil, wmask;
                  uint8_t blend[8][6]; } FoKey;
+
+// The vertex shader with gl_Position captured by transform feedback (buffer 0, 16 bytes a vertex); every other output
+// stays as it is. NULL when the module has no gl_Position, or already captures something.
+static uint32_t *spirv_capture(const uint32_t *w, uint64_t n, uint64_t *out_n) {
+    enum { OP_CAPABILITY = 17, OP_EXECUTION_MODE = 16, OP_MEMBER_DECORATE = 72, CAP_XFB = 53, MODE_XFB = 11, DEC_OFFSET = 35,
+           DEC_XFB_BUFFER = 36, DEC_XFB_STRIDE = 37 };
+    uint32_t main_id = 0, block = 0, member = 0, var = 0, ptrs[64], nptr = 0, vars[64][2], nvar = 0;
+    uint64_t caps_end = 5, entry_end = 0, dec_end = 0;
+    for (uint64_t i = 5; i < n;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > n) return NULL;
+        const uint32_t *a = w + i + 1;
+        if (op == SPV_OP_FUNCTION) break;
+        if (op == OP_CAPABILITY) { caps_end = i + len; if (a[0] == CAP_XFB) return NULL; }
+        else if (op == SPV_OP_ENTRY_POINT) main_id = a[1], entry_end = i + len;
+        else if (op == OP_EXECUTION_MODE) entry_end = i + len;
+        else if (op == OP_MEMBER_DECORATE && len >= 5 && a[2] == SPV_DEC_BUILTIN && a[3] == 0) block = a[0], member = a[1], dec_end = i + len;
+        else if (op == SPV_OP_DECORATE && len >= 4 && a[1] == SPV_DEC_BUILTIN && a[2] == 0) var = a[0], dec_end = i + len;
+        else if (op == SPV_OP_TYPE_POINTER && a[1] == SPV_SC_OUTPUT && a[2] == block && block && nptr < 64) ptrs[nptr++] = a[0];
+        else if (op == SPV_OP_VARIABLE && a[2] == SPV_SC_OUTPUT && nvar < 64) vars[nvar][0] = a[0], vars[nvar++][1] = a[1];
+        i += len;
+    }
+    if (block)
+        for (uint32_t v = 0; v < nvar; v++)
+            for (uint32_t p = 0; p < nptr; p++)
+                if (vars[v][0] == ptrs[p]) var = vars[v][1];
+    if (!var || !main_id || !entry_end || !dec_end) return NULL;
+    uint32_t *o = malloc((n + 24) * 4);
+    if (!o) return NULL;
+    uint64_t at = 0;
+    for (uint64_t i = 0; i <= n; i++) {
+        if (i == caps_end) o[at++] = 2u << 16 | OP_CAPABILITY, o[at++] = CAP_XFB;
+        if (i == entry_end) o[at++] = 3u << 16 | OP_EXECUTION_MODE, o[at++] = main_id, o[at++] = MODE_XFB;
+        if (i == dec_end) {
+            if (block) o[at++] = 5u << 16 | OP_MEMBER_DECORATE, o[at++] = block, o[at++] = member, o[at++] = DEC_OFFSET, o[at++] = 0;
+            else o[at++] = 4u << 16 | SPV_OP_DECORATE, o[at++] = var, o[at++] = DEC_OFFSET, o[at++] = 0;
+            o[at++] = 4u << 16 | SPV_OP_DECORATE, o[at++] = var, o[at++] = DEC_XFB_BUFFER, o[at++] = 0;
+            o[at++] = 4u << 16 | SPV_OP_DECORATE, o[at++] = var, o[at++] = DEC_XFB_STRIDE, o[at++] = 16;
+        }
+        if (i < n) o[at++] = w[i];
+    }
+    *out_n = at;
+    return o;
+}
+
+VkPipeline vk_pipeline_capture(const VkPipeState *state, VkPipelineLayout layout) {
+    uint64_t n = 0, cn = 0;
+    const uint32_t *code = gfx_shader_spirv(state->vs, &n);
+    uint32_t *cap = code ? spirv_capture(code, n, &cn) : NULL;
+    if (!cap) { LOG_ONCE("vk_pipeline: a vertex shader without a position to capture"); return VK_NULL_HANDLE; }
+    VkShaderModule vm = make_module(cap, cn);
+    free(cap);
+    if (!vm) return VK_NULL_HANDLE;
+    VkPipeState s = *state;
+    s.fs = NULL;
+    GKey k;
+    gkey_fill(&s, &k);
+    VkPipeline p = create_stages(&s, &k, layout, vm, VK_NULL_HANDLE, VK_NULL_HANDLE);
+    vkDestroyShaderModule(P.device, vm, NULL);
+    return p;
+}
 
 static uint64_t qpc(void) { return plat_now_ns(); }
 static double ms_since(uint64_t t0) { return (double)(qpc() - t0) / 1e6; }

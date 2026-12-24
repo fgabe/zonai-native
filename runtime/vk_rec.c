@@ -41,7 +41,7 @@ enum {
     R_SetDepthWriteEnable, R_SetFrontFace, R_SetPrimitiveRestartEnable, R_SetPrimitiveTopology,
     R_SetRasterizerDiscardEnable, R_SetScissorWithCount, R_SetStencilCompareMask, R_SetStencilOp, R_SetStencilReference,
     R_SetStencilTestEnable, R_SetStencilWriteMask, R_SetViewportWithCount, R_WriteTimestamp, R_WriteTimestamp2,
-    R_PushTpl, R_Push, R_VertexInput, R_Bool, R_PolygonMode, R_BlendEnable, R_BlendEquation, R_WriteMask, R_EndCb, R_Crumb,
+    R_PushTpl, R_Push, R_VertexInput, R_Bool, R_PolygonMode, R_BlendEnable, R_BlendEquation, R_WriteMask, R_Capture, R_CaptureEnd, R_EndCb, R_Crumb,
 };
 
 static uint64_t now_ns(void) { return plat_now_ns(); }
@@ -590,6 +590,28 @@ void rec_polygon_mode(PFN_vkCmdSetPolygonModeEXT fn, VkCommandBuffer cb, VkPolyg
     pub();
 }
 
+typedef struct { PFN_vkCmdBindTransformFeedbackBuffersEXT bind; PFN_vkCmdBeginTransformFeedbackEXT begin; VkBuffer buf;
+                 VkDeviceSize off, size; } A_Capture;
+static void capture_begin(VkCommandBuffer cb, const A_Capture *a) {
+    a->bind(cb, 0, 1, &a->buf, &a->off, &a->size);
+    a->begin(cb, 0, 0, NULL, NULL);
+}
+void rec_capture(PFN_vkCmdBindTransformFeedbackBuffersEXT bind, PFN_vkCmdBeginTransformFeedbackEXT begin, VkCommandBuffer cb,
+                 VkBuffer buf, VkDeviceSize off, VkDeviceSize size) {
+    A_Capture c = {bind, begin, buf, off, size};
+    if (!OWNED(cb)) { capture_begin(cb, &c); return; }
+    A_Capture *a = put(R_Capture, sizeof *a);
+    *a = c;
+    pub();
+}
+typedef struct { PFN_vkCmdEndTransformFeedbackEXT end; } A_CaptureEnd;
+void rec_capture_end(PFN_vkCmdEndTransformFeedbackEXT end, VkCommandBuffer cb) {
+    if (!OWNED(cb)) { end(cb, 0, 0, NULL, NULL); return; }
+    A_CaptureEnd *a = put(R_CaptureEnd, sizeof *a);
+    a->end = end;
+    pub();
+}
+
 typedef struct { void *fn; uint32_t first, n; const void *v; } A_Targets;
 #define TARGET_CMD(fname, R, PFN, T)                                                                                    \
     void fname(PFN fn, VkCommandBuffer cb, uint32_t first, uint32_t n, const T *v) {                                    \
@@ -679,6 +701,8 @@ static void exec_packet(uint32_t op, void *p) {
     case R_BlendEnable: { A_Targets *a = p; ((PFN_vkCmdSetColorBlendEnableEXT)a->fn)(cb, a->first, a->n, a->v); break; }
     case R_BlendEquation: { A_Targets *a = p; ((PFN_vkCmdSetColorBlendEquationEXT)a->fn)(cb, a->first, a->n, a->v); break; }
     case R_WriteMask: { A_Targets *a = p; ((PFN_vkCmdSetColorWriteMaskEXT)a->fn)(cb, a->first, a->n, a->v); break; }
+    case R_Capture: capture_begin(cb, p); break;
+    case R_CaptureEnd: { A_CaptureEnd *a = p; a->end(cb, 0, 0, NULL, NULL); break; }
     case R_Crumb: { A_Crumb *a = p; vk_crumb(cb, a->kind, a->n); break; }
     case R_EndCb: {
         A_EndCb *a = p;

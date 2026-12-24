@@ -35,6 +35,7 @@
 #include "tex.h"
 #include "vk.h"
 #include "vk_temporal.h"
+#include "vk_charmv.h"
 #include "vk_fg.h"
 #include "vk_exec.h"
 #include "memx.h"
@@ -3484,6 +3485,11 @@ static int indirect_reset_draw(VkExec *ex, const p_draw *d) {
     return 1;
 }
 
+// Frame generation: a character's draw, once more, for its motion (vk_charmv.c)
+static void capture_character(VkExec *ex, const VkCharDraw *d) {
+    if (vk_charmv_on() && B.st_valid && PM.valid && !draw_storage_writes) vk_charmv_draw(ex, &B.st, B.pipe[0], PM.info, d);
+}
+
 static void op_draw(VkExec *ex, const p_draw *d) {
     c0_binst = (uint32_t)d->base_instance;
     if (indirect_reset_draw(ex, d)) return;
@@ -3511,6 +3517,8 @@ static void op_draw(VkExec *ex, const p_draw *d) {
         vkCmdDrawIndexed(ex->cb, n + 1, inst, 0, 0, (uint32_t)d->base_instance);
     } else {
         vkCmdDraw(ex->cb, n, inst, first, (uint32_t)d->base_instance);
+        VkCharDraw cd = {.count = n, .instances = inst, .first = first, .base_instance = (uint32_t)d->base_instance};
+        capture_character(ex, &cd);
     }
     ex->recorded++;
     note_work(ex, 0, (uint64_t)n * inst);
@@ -3569,6 +3577,9 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     vkCmdDrawIndexed(ex->cb, (uint32_t)d->count, d->instances > 0 ? (uint32_t)d->instances : 1, 0, d->base_vertex,
                      (uint32_t)d->base_instance);
     ex->recorded++;
+    VkCharDraw cd = {.count = (uint32_t)d->count, .instances = d->instances > 0 ? (uint32_t)d->instances : 1,
+                     .base_instance = (uint32_t)d->base_instance, .base_vertex = d->base_vertex, .indexed = 1, .index_addr = d->ibuf};
+    capture_character(ex, &cd);
     note_work(ex, 0, (uint64_t)d->count * (uint64_t)(d->instances > 0 ? d->instances : 1));
 }
 
