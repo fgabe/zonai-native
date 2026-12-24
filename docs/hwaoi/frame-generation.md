@@ -37,9 +37,11 @@ result by a lenient colour-similarity test (`ffx_frameinterpolation.h`, `fGameMv
 
 - **Character mask (works)**: the G-buffer's stencil marks characters (player, allies, enemies, animals, held items)
   with 1 in bits 0-1, the world with 2, the sky 0 (`HWAOI_FG_VIEW=stencil`; values read from the view's colours,
-  `HWAOI_FG_CHAR_STENCIL=<value>|<mask>:<value>|off`). The motion pass writes it as a mask (view = 2).
-- Tried: characters keep only the camera's rotation (`follow` in temporal_mv.comp; on): still ghosts, the camera does
-  not follow rigidly. Tried: 8x8 block matching of character pixels between the two HUD-less images
+  `HWAOI_TEMPORAL_CHARS=<bits>`, 0 for off). The motion pass writes it as a mask (view = 2).
+- Now (merged from Age of Decomp, not yet judged in play with FSR 3): a character pixel takes the screen-still or the
+  camera's motion, whichever last frame's depth confirms (temporal_mv.comp). Limbs still get no motion of their own.
+- Tried before it: characters keep only the camera's rotation (`follow`, removed): still ghosts, the camera does not
+  follow rigidly. Tried: 8x8 block matching of character pixels between the two HUD-less images
   (`shaders/fg_charmv.comp`, `HWAOI_FG_CHAR_MOTION=1`, off by default): tears crowds into blocks and smears limbs and
   capes. Image matching is a dead end here.
 

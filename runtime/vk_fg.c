@@ -90,7 +90,7 @@ static int log_on(void) {
     return on;
 }
 
-int vk_fg_wanted(void) {
+int vk_fg_fsr_wanted(void) {
     static int on = -1;
     if (on < 0) {
         on = rt_knob("FRAME_GEN", "0") == 1;
@@ -160,11 +160,11 @@ static int fg_image(VkCommandBuffer cb, FgImg *im, VkFormat fmt, uint32_t w, uin
 
 // ---------------------------------------------------------------- the replaying thread
 void vk_fg_dispatch(const GfxShader *cs) {
-    if (vk_fg_wanted() && cs && vk_temporal_spirv_hash(cs) == RCAS_CS) R.rcas = 1;
+    if (vk_fg_fsr_wanted() && cs && vk_temporal_spirv_hash(cs) == RCAS_CS) R.rcas = 1;
 }
 
 void vk_fg_draw(VkExec *ex, const GfxShader *fs) {
-    if (!vk_fg_wanted() || !R.rcas || !fs || vk_temporal_spirv_hash(fs) >> 48 != COPY_FS_PREFIX) return;
+    if (!vk_fg_fsr_wanted() || !R.rcas || !fs || vk_temporal_spirv_hash(fs) >> 48 != COPY_FS_PREFIX) return;
     const VkExecTarget *t = &ex->color[0];
     VkFormat f = unorm_of(t->format);
     if (ex->pass_ncolor != 1 || !t->image || t->is3d || t->samples > 1 || t->blocks ||
@@ -202,7 +202,7 @@ static void normalize(double v[3]) {
 
 void vk_fg_present(VkImage image, int w, int h, const int crop[4], VkFgJob *job) {
     memset(job, 0, sizeof *job);
-    if (!vk_fg_wanted()) return;
+    if (!vk_fg_fsr_wanted()) return;
     R.presents++;
     int cx = 0, cy = 0, cw = w, ch = h;
     if (crop && crop[2] > 0 && crop[3] > 0) cx = crop[0], cy = crop[1], cw = crop[2], ch = crop[3];
@@ -283,29 +283,7 @@ static View view(void) {
     return (View)v;
 }
 
-int vk_fg_stencil_view(void) { return vk_fg_wanted() && view() == V_STENCIL; }
-
-// The G-buffer's stencil (HWAOI_FG_VIEW=stencil, 2560x1440 in a battle): the world 2 in bits 0-1, characters (the
-// player, allies, enemies, animals, items they hold) 1, the sky 0; bits 2-7 clear. HWAOI_FG_CHAR_STENCIL=<value> or
-// <mask>:<value> sets other bits, =off gives characters the camera's motion like the world.
-int vk_fg_char_stencil(uint32_t *mask, uint32_t *value) {
-    static int on = -1;
-    static uint32_t m = 3, v = 1;
-    if (on < 0) {
-        const char *e = cfg_get("TOTK_FG_CHAR_STENCIL");
-        on = 1;
-        if (e && *e) {
-            unsigned a, b;
-            if (!strcmp(e, "off") || !strcmp(e, "0")) on = 0;
-            else if (sscanf(e, "%u:%u", &a, &b) == 2) m = a, v = b;
-            else if (sscanf(e, "%u", &a) == 1) v = a;
-        }
-        rt_log("fg: characters (stencil & %u == %u) %s", m, v,
-               on ? "keep only the camera's rotation (the follow camera carries them)" : "move with the camera like the world");
-    }
-    *mask = m, *value = v;
-    return on;
-}
+int vk_fg_stencil_view(void) { return vk_fg_fsr_wanted() && view() == V_STENCIL; }
 
 // ---- character motion (fg_charmv.comp): what the stencil marks as characters gets motion measured from the images
 static int charmv_init(void) {

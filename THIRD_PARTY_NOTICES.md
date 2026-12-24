@@ -169,3 +169,14 @@ SOFTWARE.
 Frame interpolation and optical flow on the Vulkan backend, as vendored by Savage Wind Recomp. MIT; the full licence
 text is runtime/third_party/FidelityFX/LICENSE.txt. Local change: `sdk/src/backends/vk/ffx_vk.cpp` includes `<mutex>`
 (it uses `std::lock_guard`, which libc++ does not provide through the other headers).
+
+## Age of Decomp engine adaptations
+
+The engine changes in this working tree were adapted from [Age of Decomp](https://github.com/iCosiSenpai/age-of-decomp), tag `v0.3.0`, commit `db6ea51`, whose engine was imported from HWAoI Recomp commit `c6c96e61b935fa610adf626c299553a568908fef`. Age of Decomp and these engine adaptations are GPL-3.0-or-later. The original HWAoI, DKB Recomp and contributor attributions remain above and in the source files.
+
+| Component | Source and licence | Used by |
+| --- | --- | --- |
+| NVIDIA Streamline SDK v2.14.16 headers | https://github.com/NVIDIA-RTX/Streamline, release asset `streamline-sdk-v2.14.16.zip`, MIT. The runtime DLLs and player-owned NVIDIA DLSS files are loaded separately and are not included here. | `runtime/third_party/streamline/`, `runtime/aod_dlss.cpp`, `runtime/vk_dlss.c` |
+| Inter variable font | https://github.com/google/fonts, `ofl/inter`, OFL-1.1, Copyright 2020 The Inter Project Authors. | `runtime/ui/fonts/Inter-Variable.ttf` and `runtime/ui/menu.cpp` |
+| Cinzel variable font | https://github.com/NDISCOVER/Cinzel, OFL-1.1, Copyright 2020 The Cinzel Project Authors. | `runtime/ui/fonts/Cinzel-Variable.ttf` and `runtime/ui/menu.cpp` |
+| MKW Recomp recorder publication fence finding | https://github.com/adriadam10/mkw-recomp pull request #281, MIT. The implementation here is written for this runtime. | `runtime/vk_rec.c` |

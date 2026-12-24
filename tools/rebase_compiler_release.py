@@ -65,6 +65,7 @@ def build(base: Path, out: Path, zip_path: Path, version: str, translator: Path 
         shutil.copy2(ROOT / relative, target)
     subprocess.run([str(out / "llvm/bin/clang.exe"), "-O2", "-mwindows", "-municode", "-Wall", "-Wextra", "-Werror",
                     str(ROOT / "compiler/launcher.c"), "-o", str(out / LAUNCHER)], check=True)
+    shutil.copy2(ROOT / "packaging/recomplauncher.json", out / "recomplauncher.json")
     (out / "START-HERE.txt").write_text(start_here_text(), encoding="utf-8")
     pkg.scan_release(out)
     files = {p.relative_to(out).as_posix(): pkg.digest(p) for p in sorted(out.rglob("*")) if p.is_file()}

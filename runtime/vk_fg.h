@@ -5,10 +5,8 @@
 #include "vk_exec.h"
 #include "vk_temporal.h"
 
-int vk_fg_wanted(void);   // HWAOI_FRAME_GEN=1 (fixed for the run)
+int vk_fg_fsr_wanted(void);   // HWAOI_FRAME_GEN=1 (fixed for the run)
 int vk_fg_stencil_view(void);   // HWAOI_FG_VIEW=stencil (with frame generation): the motion pass paints the stencil
-// The stencil bits that mark characters in the scene depth (mask, value); 0: characters get the camera's motion
-int vk_fg_char_stencil(uint32_t *mask, uint32_t *value);
 
 // ---- the replaying thread
 // prepare_draw, with the draw's fragment shader: after the game's RCAS (cs 503c...), its copy back into the output
