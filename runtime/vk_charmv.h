@@ -10,6 +10,10 @@ void vk_charmv_draw(VkExec *ex, const VkPipeState *s, VkPipeline pipe, const VkP
 // The scene is drawn (outside a pass): the characters' motion since last frame into mv (R16G16F, GENERAL, w x h).
 // depth: the scene's depth as R32F (GENERAL). Ends the frame's captures.
 void vk_charmv_resolve(VkExec *ex, VkImageView mv, VkImageView depth, VkSampler samp, uint32_t w, uint32_t h);
+// The labels drawn over the scene since its end (the characters' names) are complete: their motion into mv, as above.
+// scene: vk_temporal_ended's; reproject: this frame's clip space to last frame's, row vectors (NULL: no camera).
+void vk_charmv_labels(VkExec *ex, uint64_t scene, const float *reproject, VkImageView mv, VkImageView depth, VkSampler samp,
+                      uint32_t w, uint32_t h);
 void vk_charmv_drop(void);   // a frame without a scene's end: nothing to match the next one with
 void vk_charmv_shutdown(void);
 

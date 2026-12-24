@@ -36,6 +36,8 @@ typedef struct {
 } VkTemporalScene;
 int vk_temporal_scene(VkTemporalScene *out);
 int vk_temporal_gbuffer(const VkExec *ex);   // the pass being recorded is the scene's G-buffer pass
+uint64_t vk_temporal_ended(void);            // the serial of this frame's scene once it is drawn, 0 before
+void vk_temporal_labels(VkExec *ex);         // the HUD-less image is taken: the labels' motion (vk_charmv.c), outside a pass
 uint64_t vk_temporal_spirv_hash(const GfxShader *s);   // FNV-1a of the SPIR-V (passes.txt's names), cached
 // vk_exec_draw.c: bytes [off, off + n) of the uniform block bound at slot (c3 = 0) of stage as the replay sees it now;
 // 0 when unbound or too short

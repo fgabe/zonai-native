@@ -9,6 +9,11 @@
 //
 // Matching: the same shader, index data and counts, and of those the nearest by the first values of its constant blocks
 // (the object's first bone or world matrix: absolute differences, so the position in world units outweighs rotation).
+//
+// The names over the characters are drawn into the scene's picture too, by one of the HUD's shaders after the scene's end
+// (frame dump of 2026-12-24, pass 0365), and would get the motion of what is behind them. They are captured the same
+// way, into frames of their own, and resolved when the HUD-less image is taken. Each is looked for where the camera's
+// motion says it was last frame. The small health bars are left out: their own motion brought nothing.
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,10 +30,15 @@
 
 enum { MAX_DRAWS = 2048, MAX_PIPES = 1024, FEAT_BLOCKS = 4, FEAT = 12 * FEAT_BLOCKS };
 #define START_BYTES (16ull << 20)
+#define LABEL_BYTES (1ull << 20)   // a name is a quad or a few
+// The vertex shader of the names, its SPIR-V hash as passes.txt names it. Its first block: the projection (rows 2-5 by
+// column) and at row 6 the element's matrix, whose last column is its place on the 1920x1080 canvas and its depth.
+// (The bars' and most of the HUD's is 6914f8cefd4bced2, with the same block.)
+#define NAME_VS 0xe5853e950e0f9379ull
 #define MAX_BYTES (96ull << 20)   // shortcut: a fuller frame leaves its last draws without motion; raise it if the log says so
 
 typedef struct { uint64_t key; VkDeviceSize off; uint32_t verts; int taken; float feat[FEAT]; } Draw;
-typedef struct { VkBuffer buf; VmaAllocation mem; VkDeviceSize cap, used; Draw *d; int n; } Frame;
+typedef struct { VkBuffer buf; VmaAllocation mem; VkDeviceSize cap, used; Draw *d; int n; uint64_t serial; } Frame;
 typedef struct { const GfxShader *vs; VkPipelineLayout layout; uint64_t state; VkPipeState s; VkPipeline pipe; int ready; } Pipe;
 
 static struct {
@@ -38,6 +48,9 @@ static struct {
     PFN_vkCmdEndTransformFeedbackEXT end;
     Frame f[2];
     int cur;
+    Frame label[2];            // serial: the scene the labels belong to
+    int label_cur;
+    uint64_t labels_done;      // the scene whose labels are resolved: what follows is the HUD
     uint32_t minus_w;
     VkDeviceSize want;         // what the fullest frame asked for
     VkDescriptorSetLayout dsl;
@@ -49,7 +62,7 @@ static struct {
     PlatMutex lock;
     PlatCond work;
     PlatThread *thread;
-    struct { uint64_t frames, draws, matched, waiting, full, skipped; } st;
+    struct { uint64_t frames, draws, matched, waiting, full, skipped, labels, labels_matched; } st;
 } C;
 
 int vk_charmv_on(void) {
@@ -71,6 +84,8 @@ static int frame_buffer(Frame *f, VkDeviceSize cap) {
     f->cap = cap;
     return 1;
 }
+
+typedef struct { float size[2], tolerance, limit; uint32_t minus_w, label; } Push;   // fg_objmv.frag
 
 typedef struct { VkBuffer buf; VmaAllocation mem; } Old;
 static void old_free(void *arg) {   // completion thread
@@ -113,7 +128,7 @@ static int init(void) {
     VkDescriptorSetLayoutCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                            .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR,
                                            .bindingCount = 1, .pBindings = &b};
-    VkPushConstantRange pr = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 20};
+    VkPushConstantRange pr = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Push)};
     VkPipelineLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
                                      .pSetLayouts = &C.dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
     VkShaderModuleCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof fg_objmv_pos_spv,
@@ -155,7 +170,8 @@ static int init(void) {
     VkResult r = vkCreateGraphicsPipelines(c->device, VK_NULL_HANDLE, 1, &pi, NULL, &C.pipe);
     vkDestroyShaderModule(c->device, vm, NULL), vkDestroyShaderModule(c->device, fm, NULL);
     for (int i = 0; i < 2; i++)
-        if (!(C.f[i].d = malloc(sizeof(Draw) * MAX_DRAWS)) || !frame_buffer(&C.f[i], START_BYTES)) return 0;
+        if (!(C.f[i].d = malloc(sizeof(Draw) * MAX_DRAWS)) || !frame_buffer(&C.f[i], START_BYTES) ||
+            !(C.label[i].d = malloc(sizeof(Draw) * MAX_DRAWS)) || !frame_buffer(&C.label[i], LABEL_BYTES)) return 0;
     if (r != VK_SUCCESS) return 0;
     plat_mutex_init(&C.lock), plat_cond_init(&C.work);
     if (!(C.thread = plat_thread_new(builder, NULL, "fg-capture"))) return 0;
@@ -187,29 +203,25 @@ static VkPipeline capture_pipe(const VkPipeState *s, const VkPipeInfo *info) {
     return VK_NULL_HANDLE;
 }
 
-void vk_charmv_draw(VkExec *ex, const VkPipeState *s, VkPipeline pipe, const VkPipeInfo *info, const VkCharDraw *d) {
-    if (!s->ds.st || (ex->st_ref[0] & ex->st_wmask[0] & 3) != 1 || !vk_temporal_gbuffer(ex) || !init()) return;
-    Frame *f = &C.f[C.cur];
+// The draw once more into f, its vertices captured. NULL: not possible (counted).
+static Draw *capture(VkExec *ex, Frame *f, const VkPipeState *s, VkPipeline pipe, const VkPipeInfo *info, const VkCharDraw *d) {
     VkPrimitiveTopology t = vk_pipeline_topology(s->prim);
     uint32_t tris = t == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ? d->count / 3
                   : t == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP && !s->prim_restart && d->count > 2 ? d->count - 2 : 0;
     // (a restarted strip writes fewer triangles than its count says)
-    if (!tris || s->gs || f->n == MAX_DRAWS) { C.st.skipped++; return; }
+    if (!tris || s->gs || f->n == MAX_DRAWS) { C.st.skipped++; return NULL; }
     VkPipeline cap = capture_pipe(s, info);
-    if (!cap) { C.st.waiting++; return; }
+    if (!cap) { C.st.waiting++; return NULL; }
     uint32_t verts = tris * 3 * d->instances;
     VkDeviceSize bytes = (VkDeviceSize)verts * 16;
     if (f->used + bytes > f->cap) {
         C.st.full++;
-        if (f->used + bytes > C.want) C.want = f->used + bytes;
-        return;
+        if (f == &C.f[C.cur] && f->used + bytes > C.want) C.want = f->used + bytes;
+        return NULL;
     }
     Draw *r = &f->d[f->n++];
     memset(r, 0, sizeof *r);
-    r->key = mix(mix(mix(mix(mix((uintptr_t)s->vs, d->index_addr), d->count), d->instances), d->first), (uint32_t)d->base_vertex);
     r->off = f->used, r->verts = verts;
-    for (int slot = 0, k = 0; slot < 18 && k < FEAT_BLOCKS; slot++)
-        if (ex->ubo[0][slot].addr && vk_exec_ubo_read(ex, 0, slot, 0, &r->feat[12 * k], 48)) k++;
     f->used += bytes;
     C.minus_w = s->depth_minus_w;
     vkCmdBindPipeline(ex->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, cap);
@@ -221,7 +233,39 @@ void vk_charmv_draw(VkExec *ex, const VkPipeState *s, VkPipeline pipe, const VkP
     vkCmdBindPipeline(ex->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     vkCmdSetRasterizerDiscardEnable(ex->cb, s->raster_discard != 0);
     ex->recorded += 8;
-    C.st.draws++;
+    return r;
+}
+
+// Where the block's element is, in clip space with w = 1. 0: the block is not laid out as expected.
+static int label_place(const float c[36], float at[3]) {   // rows 0-8 of the block
+    const float *px = &c[8], *py = &c[12], *pz = &c[16], *pw = &c[20];
+    if (px[1] != 0 || px[2] != 0 || py[0] != 0 || py[2] != 0 || pw[3] != 1) return 0;
+    at[0] = c[27] * px[0] + pw[0], at[1] = c[31] * py[1] + pw[1], at[2] = c[35] * pz[2] + pw[2];
+    return isfinite(at[0]) && isfinite(at[1]) && at[2] > 0 && at[2] <= 1;
+}
+
+void vk_charmv_draw(VkExec *ex, const VkPipeState *s, VkPipeline pipe, const VkPipeInfo *info, const VkCharDraw *d) {
+    if (s->ds.st && (ex->st_ref[0] & ex->st_wmask[0] & 3) == 1 && vk_temporal_gbuffer(ex)) {
+        Draw *r = init() ? capture(ex, &C.f[C.cur], s, pipe, info, d) : NULL;
+        if (!r) return;
+        r->key = mix(mix(mix(mix(mix((uintptr_t)s->vs, d->index_addr), d->count), d->instances), d->first), (uint32_t)d->base_vertex);
+        for (int slot = 0, k = 0; slot < 18 && k < FEAT_BLOCKS; slot++)
+            if (ex->ubo[0][slot].addr && vk_exec_ubo_read(ex, 0, slot, 0, &r->feat[12 * k], 48)) k++;
+        C.st.draws++;
+        return;
+    }
+    if (!s->ds.dt || s->ds.dw || !ex->depth.image) return;
+    uint64_t scene = vk_temporal_ended();
+    if (!scene || scene == C.labels_done || vk_temporal_spirv_hash(s->vs) != NAME_VS || !init()) return;
+    float block[36], at[3];
+    if (!vk_exec_ubo_read(ex, 0, 0, 0, block, sizeof block) || !label_place(block, at)) return;
+    Frame *f = &C.label[C.label_cur];
+    if (f->serial != scene) f->serial = scene, f->n = 0, f->used = 0;
+    Draw *r = capture(ex, f, s, pipe, info, d);
+    if (!r) return;
+    r->key = mix(mix((uintptr_t)s->vs, d->count), d->instances);   // (its vertices are written anew every frame)
+    memcpy(r->feat, at, sizeof at);
+    C.st.labels++;
 }
 
 static double distance(const Draw *a, const Draw *b, double best) {
@@ -233,6 +277,18 @@ static double distance(const Draw *a, const Draw *b, double best) {
     return sum;
 }
 
+// How far (canvas units: 1920 across) label b of last frame is from where the camera's motion m (row vectors, this
+// frame's clip space to last frame's) puts label a. INFINITY: another label.
+#define LABEL_REACH 60.0f
+static double label_distance(const float a[3], const float b[3], const float m[16]) {
+    float p[4];
+    for (int k = 0; k < 4; k++) p[k] = a[0] * m[k] + a[1] * m[4 + k] + a[2] * m[8 + k] + m[12 + k];
+    if (!(p[3] > 1e-6f)) return INFINITY;
+    float dx = fabsf(p[0] / p[3] - b[0]) * 960, dy = fabsf(p[1] / p[3] - b[1]) * 540, z = p[2] / p[3];
+    float e = dx + dy + 500 * fabsf(z - b[2]) / b[2];   // (1% of its distance counts as 5 units)
+    return e < LABEL_REACH ? e : INFINITY;
+}
+
 static void barrier(VkCommandBuffer cb) {
     VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
                            .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT,
@@ -242,56 +298,74 @@ static void barrier(VkCommandBuffer cb) {
     vkCmdPipelineBarrier2(cb, &di);
 }
 
+// The motion of f's draws since q, drawn into mv. reproject: they are labels, matched by place. Returns the
+// number matched.
+static int resolve(VkExec *ex, const Frame *f, Frame *q, const float *reproject, VkImageView mv, VkImageView depth,
+                   VkSampler samp, uint32_t w, uint32_t h) {
+    VkCommandBuffer cb = ex->cb;
+    int matched = 0;
+    barrier(cb);
+    VkRenderingAttachmentInfo at = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = mv,
+                                    .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+                                    .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+    VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {w, h}}, .layerCount = 1,
+                          .colorAttachmentCount = 1, .pColorAttachments = &at};
+    vkCmdBeginRendering(cb, &ri);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, C.pipe);
+    VkViewport vp = {0, (float)h, (float)w, -(float)h, 0, 1};   // as the game's: window y grows downwards
+    VkRect2D sc = {{0, 0}, {w, h}};
+    vkCmdSetViewportWithCount(cb, 1, &vp);
+    vkCmdSetScissorWithCount(cb, 1, &sc);
+    Push pc = {{(float)w, (float)h}, 0.002f, (float)w * 0.25f, C.minus_w, reproject != NULL};
+    vkCmdPushConstants(cb, C.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
+    VkDescriptorImageInfo zi = {samp, depth, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet wr = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .descriptorCount = 1,
+                               .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &zi};
+    rec_push(vk_pipeline_push_fn(), cb, VK_PIPELINE_BIND_POINT_GRAPHICS, C.layout, 0, 1, &wr);
+    for (int i = 0; i < f->n; i++) {
+        const Draw *a = &f->d[i];
+        Draw *m = NULL;
+        double best = INFINITY;
+        for (int j = 0; j < q->n; j++) {
+            Draw *b = &q->d[j];
+            if (b->key != a->key || b->taken) continue;
+            double e = reproject ? label_distance(a->feat, b->feat, reproject) : distance(a, b, best);
+            if (e < best) best = e, m = b;
+        }
+        if (!m) continue;
+        m->taken = 1;
+        VkBuffer bufs[2] = {f->buf, q->buf};
+        VkDeviceSize offs[2] = {a->off, m->off};
+        vkCmdBindVertexBuffers2(cb, 0, 2, bufs, offs, NULL, NULL);
+        vkCmdDraw(cb, a->verts, 1, 0, 0);
+        matched++;
+    }
+    vkCmdEndRendering(cb);
+    barrier(cb);   // the motion vectors; and last frame's buffer is written next
+    ex->recorded += 10;
+    return matched;
+}
+
+void vk_charmv_labels(VkExec *ex, uint64_t scene, const float *reproject, VkImageView mv, VkImageView depth, VkSampler samp,
+                      uint32_t w, uint32_t h) {
+    if (!vk_charmv_on() || C.init != 1 || scene == C.labels_done) return;
+    C.labels_done = scene;
+    Frame *f = &C.label[C.label_cur], *q = &C.label[!C.label_cur];
+    if (f->serial != scene) return;
+    if (reproject && f->n && q->n && q->serial + 1 == scene)
+        C.st.labels_matched += (uint64_t)resolve(ex, f, q, reproject, mv, depth, samp, w, h);
+    C.label_cur = !C.label_cur;
+}
+
 void vk_charmv_resolve(VkExec *ex, VkImageView mv, VkImageView depth, VkSampler samp, uint32_t w, uint32_t h) {
     if (!vk_charmv_on() || C.init != 1) return;
     Frame *f = &C.f[C.cur], *q = &C.f[!C.cur];
-    VkCommandBuffer cb = ex->cb;
-    if (f->n && q->n) {
-        barrier(cb);
-        VkRenderingAttachmentInfo at = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = mv,
-                                        .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
-                                        .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
-        VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {w, h}}, .layerCount = 1,
-                              .colorAttachmentCount = 1, .pColorAttachments = &at};
-        vkCmdBeginRendering(cb, &ri);
-        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, C.pipe);
-        VkViewport vp = {0, (float)h, (float)w, -(float)h, 0, 1};   // as the game's: window y grows downwards
-        VkRect2D sc = {{0, 0}, {w, h}};
-        vkCmdSetViewportWithCount(cb, 1, &vp);
-        vkCmdSetScissorWithCount(cb, 1, &sc);
-        struct { float size[2], tolerance, limit; uint32_t minus_w; } pc = {{(float)w, (float)h}, 0.002f, (float)w * 0.25f, C.minus_w};
-        vkCmdPushConstants(cb, C.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
-        VkDescriptorImageInfo zi = {samp, depth, VK_IMAGE_LAYOUT_GENERAL};
-        VkWriteDescriptorSet wr = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .descriptorCount = 1,
-                                   .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &zi};
-        rec_push(vk_pipeline_push_fn(), cb, VK_PIPELINE_BIND_POINT_GRAPHICS, C.layout, 0, 1, &wr);
-        for (int i = 0; i < f->n; i++) {
-            const Draw *a = &f->d[i];
-            Draw *m = NULL;
-            double best = INFINITY;
-            for (int j = 0; j < q->n; j++) {
-                Draw *b = &q->d[j];
-                if (b->key != a->key || b->taken) continue;
-                double e = distance(a, b, best);
-                if (e < best) best = e, m = b;
-            }
-            if (!m) continue;
-            m->taken = 1;
-            VkBuffer bufs[2] = {f->buf, q->buf};
-            VkDeviceSize offs[2] = {a->off, m->off};
-            vkCmdBindVertexBuffers2(cb, 0, 2, bufs, offs, NULL, NULL);
-            vkCmdDraw(cb, a->verts, 1, 0, 0);
-            C.st.matched++;
-        }
-        vkCmdEndRendering(cb);
-        barrier(cb);   // the motion vectors; and last frame's buffer is written next
-        ex->recorded += 10;
-    }
+    if (f->n && q->n) C.st.matched += (uint64_t)resolve(ex, f, q, NULL, mv, depth, samp, w, h);
     if (++C.st.frames % 600 == 0) {
         rt_log("fg: characters: per frame %.1f draws captured, %.1f matched, %.1f waiting for a pipeline, %.1f not lists or "
-               "strips, %.1f without room (%.1f MiB of %.0f); %d pipelines", C.st.draws / 600.0, C.st.matched / 600.0,
+               "strips, %.1f without room (%.1f MiB of %.0f); %d pipelines; labels: %.1f captured, %.1f matched", C.st.draws / 600.0, C.st.matched / 600.0,
                C.st.waiting / 600.0, C.st.skipped / 600.0, C.st.full / 600.0, (double)f->used / 1048576,
-               (double)f->cap / 1048576, C.np);
+               (double)f->cap / 1048576, C.np, C.st.labels / 600.0, C.st.labels_matched / 600.0);
         memset(&C.st, 0, sizeof C.st);
     }
     if (C.want > f->cap && f->cap < MAX_BYTES) {

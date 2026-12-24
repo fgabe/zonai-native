@@ -77,6 +77,7 @@ static struct {
     int prev_ok, reset;
     double dlss_cam[16], dlss_prev[16];   // the cameras of the frame whose scene ended last, for DLSS
     int dlss_cam_ok, dlss_prev_ok, dlss_moving;
+    float reproject[16];                  // this frame's clip space to last frame's (dlss_moving: valid)
     VkImage last_color;
     uint32_t sw, sh;                  // the scene size FSR last ran at: draws with a D32S8 depth of that size jitter
     float jx, jy;                     // the offset this frame's scene draws take
@@ -451,7 +452,7 @@ static int mv_pass(VkExec *ex, VkImageView zv, VkImageView sv, uint32_t w, uint3
     T.bias_ok = want || all;
     struct { float r[16], size[2], jitter[2], pjitter[2], history, tolerance; uint32_t chars, drop, view; } pc;
     _Static_assert(sizeof pc == 108, "temporal_mv.comp push constants");
-    for (int i = 0; i < 16; i++) pc.r[i] = (float)r[i];
+    for (int i = 0; i < 16; i++) pc.r[i] = T.reproject[i] = (float)r[i];
     pc.size[0] = (float)w, pc.size[1] = (float)h, pc.jitter[0] = jx, pc.jitter[1] = jy;
     pc.pjitter[0] = T.pjx, pc.pjitter[1] = T.pjy, pc.history = (float)history, pc.tolerance = BIAS_TOLERANCE;
     pc.chars = sv && on ? (uint32_t)chars : 0;
@@ -705,6 +706,13 @@ int vk_temporal_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
 }
 
 void vk_temporal_viewport(float *x, float *y) { *x += T.jx, *y += T.jy; }
+
+uint64_t vk_temporal_ended(void) { return T.ended && !T.failed ? T.scene_serial : 0; }
+
+void vk_temporal_labels(VkExec *ex) {
+    if (vk_temporal_ended())
+        vk_charmv_labels(ex, T.scene_serial, T.dlss_moving ? T.reproject : NULL, T.mv.view, T.zcopy.view, T.samp, T.w, T.h);
+}
 
 int vk_temporal_scene(VkTemporalScene *o) {
     if (T.failed || !T.scene_serial || !T.mv.img) return 0;

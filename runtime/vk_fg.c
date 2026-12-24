@@ -180,6 +180,7 @@ void vk_fg_draw(VkExec *ex, const GfxShader *fs) {
 void vk_fg_hudless_flush(VkExec *ex) {
     vk_fg_hudless_pending = 0;
     vk_exec_barrier(ex);   // ends the pass: the copy-back draw is done
+    vk_temporal_labels(ex);
     VkCommandBuffer cb = ex->cb;
     if (!fg_image(cb, &R.hud, unorm_of(R.src_fmt), R.src_w, R.src_h, VK_IMAGE_USAGE_TRANSFER_DST_BIT, "HUD-less"))
         return;

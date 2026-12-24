@@ -116,6 +116,25 @@ Frame structure from `docs/hwaoi/temporal-recon.md` (measured on the battle repl
 Reference: Savage Wind `runtime/nvn/vulkan/exec.c` (search "frame generation") and `docs/SAVAGE-WIND.md`
 "Frame generation (AMD FSR 3)", in `~/Projects/SavageWindRecomp-src/repo`.
 
+### Names over the characters
+
+The game draws the names and health bars with the HUD's vertex shaders into the scene's picture, after the scene's end
+and before its own sharpening (RCAS). So they are in the HUD-less image and had the motion of whatever is behind them.
+
+- The names' draws (vertex shader `e5853e950e0f9379`, depth test on, no depth write, between the scene's end and the
+  HUD-less copy) are captured like the characters', into buffers of their own.
+- A name is matched by its place: its matrix gives the position on the 1920x1080 canvas and the scene depth, the camera's
+  reprojection says where that was last frame, and the nearest one of the same shape within 60 canvas units is taken.
+- Its motion is drawn into the vectors when the HUD-less image is taken, where it is in front of the scene. A name
+  without a match keeps the motion of what is behind it.
+- The log's `fg: characters:` line counts the labels captured and matched.
+- **The small health bars are left out.** Tried 2026-12-24 with a fast camera turn: with a motion of their own they were
+  as broken up in a crowd as without. Compare only builds that both have the characters' motion, and judge by the
+  window (`HWAOI_SHOTS` saves the game's own frames).
+- Measured 2026-12-24 (1440p, RTX 3070 Ti, a battle with the camera turning, one run each, 24 pictures): names
+  scrambled without this, readable with it but for one partly doubled; unbroken enemy bars 6% without, 5% with; 59.5
+  fps without, 59.9 with.
+
 ## Step 3: presenting (`runtime/gfx_present.c`, `runtime/vk_backend.c`)
 
 - One present makes both pictures: two swapchain images are acquired and drawn in one submission (`record_picture`:

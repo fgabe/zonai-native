@@ -1,0 +1,55 @@
+"""Matching the names over the characters in two frames (vk_charmv.c, label_place and label_distance)."""
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+CC = shutil.which('clang') or shutil.which('gcc')
+
+HARNESS = '''#include <assert.h>
+#include <math.h>
+#define LABEL_REACH 60.0f
+%s
+int main(void) {
+    // the first block of a health bar, as a battle's frame dump has it (2026-12-24)
+    float c[36] = {1, 1, 1, 1, 1, 1, 1, 1, 0.00104167f, 0, 0, 0, 0, 0.00185185f, 0, 0, 0, 0, 0.0001f, 0, 0, 0, 0.0999999f, 1,
+                   1, 0, 0, -355.716f, 0, 1, 0, 204.468f, 0, 0, 1, -883.703f};
+    float a[3], b[3];
+    assert(label_place(c, a));
+    assert(fabsf(a[0] + 0.37054f) < 1e-4f && fabsf(a[1] - 0.37864f) < 1e-4f && fabsf(a[2] - 0.0116296f) < 1e-6f);
+    c[23] = 0;
+    assert(!label_place(c, b));                                   // another projection
+    float same[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    assert(label_distance(a, a, same) == 0);
+    // the camera turned: last frame everything was 100 units further right, and a neighbour's bar was 30 units away
+    float pan[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 100 / 960.0f, 0, 0, 1};
+    float own[3] = {a[0] + 103 / 960.0f, a[1], a[2]}, next[3] = {a[0] + 70 / 960.0f, a[1], a[2]};
+    assert(fabs(label_distance(a, own, pan) - 3) < 0.01 && label_distance(a, next, pan) > 25);
+    assert(isinf(label_distance(a, a, pan)));                     // too far: another label
+    float far[3] = {a[0], a[1], a[2] * 0.8f};
+    assert(isinf(label_distance(a, far, same)));                  // the same place, another distance
+    float behind[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1};
+    assert(isinf(label_distance(a, a, behind)));
+    return 0;
+}
+'''
+
+
+@unittest.skipUnless(CC, 'needs a C compiler')
+class LabelMotion(unittest.TestCase):
+    def test_match(self):
+        source = (ROOT / 'runtime/vk_charmv.c').read_text()
+        body = '\n'.join(re.search(rf'^static \w+ {name}\(.*?^}}', source, re.S | re.M).group(0)
+                         for name in ('label_place', 'label_distance'))
+        with tempfile.TemporaryDirectory() as d:
+            c, exe = Path(d) / 't.c', Path(d) / 't'
+            c.write_text(HARNESS % body)
+            subprocess.run([CC, '-Wall', '-Werror', '-o', exe, c, '-lm'], check=True)
+            subprocess.run([exe], check=True, timeout=10)
+
+
+if __name__ == '__main__':
+    unittest.main()
