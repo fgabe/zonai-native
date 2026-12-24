@@ -36,6 +36,7 @@
 #include "vk.h"
 #include "vk_framegen.h"
 #include "fg_charmv_spv.h"
+#include "fg_real_spv.h"
 
 #define RCAS_CS 0x503c621cb3352326ull   // the game's FSR 1 RCAS (docs/hwaoi/temporal-recon.md)
 #define COPY_FS_PREFIX 0x207cu          // its copy back into the output image (top 16 bits of the SPIR-V hash)
@@ -67,6 +68,8 @@ static struct {
     uint64_t presents, generated, missed[6];
 } R;
 
+typedef struct { VkDescriptorSetLayout dsl; VkPipelineLayout layout; VkPipeline pipe; int state; } FgPass;   // state: 0 not made, 1 made, -1 failed
+
 // The present thread's
 static struct {
     VkFgJob job;
@@ -74,13 +77,10 @@ static struct {
     FgImg out;
     FgImg prev;                // the previous generated frame's HUD-less image (character motion)
     int prev_ok;
-    // the character motion pass (fg_charmv.comp)
-    VkDescriptorSetLayout dsl;
-    VkPipelineLayout layout;
-    VkPipeline pipe;
+    FgPass chars, real;        // fg_charmv.comp, fg_real.comp
+    FgImg mask;                // fg_real.comp's tiles
     VkSampler samp;
-    int pipe_state;            // 0 not made, 1 made, -1 failed
-    VkImageView views[8][4];   // made per frame, destroyed 8 presents later (the present's fences are done by then)
+    VkImageView views[8][10];  // made per frame, destroyed 8 presents later (the present's fences are done by then)
     unsigned vring;
 } P;
 
@@ -286,42 +286,41 @@ static View view(void) {
 int vk_fg_stencil_view(void) { return vk_fg_fsr_wanted() && view() == V_STENCIL; }
 
 // ---- character motion (fg_charmv.comp): what the stencil marks as characters gets motion measured from the images
-static int charmv_init(void) {
-    if (P.pipe_state) return P.pipe_state > 0;
-    P.pipe_state = -1;
+// p's pipeline: samplers sampled images from binding 0 on, then storage images; 20 bytes of push constants
+static int pass_init(FgPass *p, const uint32_t *spv, size_t bytes, uint32_t samplers, uint32_t bindings) {
+    if (p->state) return p->state > 0;
+    p->state = -1;
     const VkCtx *c = vk_ctx();
-    VkDescriptorSetLayoutBinding b[4] = {
-        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
-        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
-        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
-        {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+    VkDescriptorSetLayoutBinding b[6];
+    for (uint32_t i = 0; i < bindings; i++)
+        b[i] = (VkDescriptorSetLayoutBinding){i, i < samplers ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                                              1, VK_SHADER_STAGE_COMPUTE_BIT, NULL};
     VkDescriptorSetLayoutCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                            .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR,
-                                           .bindingCount = 4, .pBindings = b};
-    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 16};
+                                           .bindingCount = bindings, .pBindings = b};
+    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 20};
     VkSamplerCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_NEAREST,
                               .minFilter = VK_FILTER_NEAREST, .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
                               .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                               .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                               .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
-    VkShaderModuleCreateInfo mi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-                                   .codeSize = sizeof fg_charmv_spv, .pCode = fg_charmv_spv};
+    VkShaderModuleCreateInfo mi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = bytes, .pCode = spv};
     VkShaderModule m = VK_NULL_HANDLE;
-    if (vkCreateDescriptorSetLayout(c->device, &dci, NULL, &P.dsl) != VK_SUCCESS) return 0;
+    if (vkCreateDescriptorSetLayout(c->device, &dci, NULL, &p->dsl) != VK_SUCCESS) return 0;
     VkPipelineLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
-                                     .pSetLayouts = &P.dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
-    if (vkCreatePipelineLayout(c->device, &li, NULL, &P.layout) != VK_SUCCESS ||
-        vkCreateSampler(c->device, &si, NULL, &P.samp) != VK_SUCCESS ||
+                                     .pSetLayouts = &p->dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
+    if (vkCreatePipelineLayout(c->device, &li, NULL, &p->layout) != VK_SUCCESS ||
+        (!P.samp && vkCreateSampler(c->device, &si, NULL, &P.samp) != VK_SUCCESS) ||
         vkCreateShaderModule(c->device, &mi, NULL, &m) != VK_SUCCESS)
         return 0;
     VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
                                       .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"},
-                                      .layout = P.layout};
-    VkResult r = vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, &P.pipe);
+                                      .layout = p->layout};
+    VkResult r = vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, &p->pipe);
     vkDestroyShaderModule(c->device, m, NULL);
     if (r != VK_SUCCESS) return 0;
-    P.pipe_state = 1;
+    p->state = 1;
     return 1;
 }
 
@@ -343,11 +342,8 @@ static int char_motion(VkCommandBuffer cb, const VkFgJob *j) {
     if (on < 0) on = rt_knob("FG_CHAR_MOTION", "0") == 1;
     const VkTemporalScene *s = &j->scene;
     if (!on || !P.prev_ok || j->reset || !s->char_mask || s->w != j->w || s->h != j->h || P.prev.w != j->w ||
-        P.prev.h != j->h || !charmv_init())
+        P.prev.h != j->h || !pass_init(&P.chars, fg_charmv_spv, sizeof fg_charmv_spv, 3, 4))
         return 0;
-    unsigned slot = ++P.vring % 8;
-    for (int i = 0; i < 4; i++)
-        if (P.views[slot][i]) vkDestroyImageView(vk_ctx()->device, P.views[slot][i], NULL), P.views[slot][i] = VK_NULL_HANDLE;
     VkImageView cv = frame_view(0, j->hudless, j->hudless_format), pv = frame_view(1, P.prev.img, P.prev.fmt);
     VkImageView mv = frame_view(2, s->char_mask, VK_FORMAT_R8G8B8A8_UNORM), vv = frame_view(3, s->mv, VK_FORMAT_R16G16_SFLOAT);
     if (!cv || !pv || !mv || !vv) return 0;
@@ -360,15 +356,52 @@ static int char_motion(VkCommandBuffer cb, const VkFgJob *j) {
                                        .descriptorType = i < 3 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
                                                                : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
     struct { int32_t size[2]; float lambda; int32_t min_px; } pc = {{(int32_t)s->w, (int32_t)s->h}, 0.002f, 8};
-    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, P.pipe);
-    rec_push(vk_pipeline_push_fn(), cb, VK_PIPELINE_BIND_POINT_COMPUTE, P.layout, 0, 4, wr);
-    vkCmdPushConstants(cb, P.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, P.chars.pipe);
+    rec_push(vk_pipeline_push_fn(), cb, VK_PIPELINE_BIND_POINT_COMPUTE, P.chars.layout, 0, 4, wr);
+    vkCmdPushConstants(cb, P.chars.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cb, (s->w + 7) / 8, (s->h + 7) / 8, 1);
     full_barrier(cb);
     return 1;
 }
 
-// This frame's HUD-less image becomes the previous one for the next frame's character motion
+// The game's own picture in the generated one, where its two pictures do not agree (fg_real.comp)
+static void show_real(VkCommandBuffer cb, const VkFgJob *j, VkImage color) {
+    static int on = -1;
+    // Off by default: whole in still pictures (2026-12-24), but these places move at the game's rate; not yet judged in motion
+    if (on < 0) on = rt_knob("FG_REAL", "0") == 1;
+    const VkTemporalScene *s = &j->scene;
+    if (!on || !P.prev_ok || j->reset || P.prev.w != j->w || P.prev.h != j->h || P.real.state < 0) return;
+    if (!pass_init(&P.real, fg_real_spv, sizeof fg_real_spv, 4, 6) ||
+        !fg_image(cb, &P.mask, VK_FORMAT_R32_SFLOAT, (j->w + 7) / 8 * 2, (j->h + 7) / 8, VK_IMAGE_USAGE_STORAGE_BIT, "difference")) {
+        rt_log("fg: the pass that shows the game's own effects could not be made: they stay blended");
+        P.real.state = -1;
+        return;
+    }
+    const struct { VkImage img; VkFormat fmt; } im[6] = {{j->hudless, j->hudless_format}, {P.prev.img, P.prev.fmt},
+        {s->mv, VK_FORMAT_R16G16_SFLOAT}, {color, j->hudless_format}, {P.mask.img, P.mask.fmt}, {P.out.img, P.out.fmt}};
+    VkDescriptorImageInfo ii[6];
+    VkWriteDescriptorSet wr[6];
+    for (int i = 0; i < 6; i++) {
+        VkImageView v = frame_view(4 + i, im[i].img, im[i].fmt);
+        if (!v) return;
+        ii[i] = (VkDescriptorImageInfo){i < 4 ? P.samp : VK_NULL_HANDLE, v, VK_IMAGE_LAYOUT_GENERAL};
+        wr[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = (uint32_t)i,
+                                       .descriptorCount = 1, .pImageInfo = &ii[i],
+                                       .descriptorType = i < 4 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+                                                               : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
+    }
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, P.real.pipe);
+    rec_push(vk_pipeline_push_fn(), cb, VK_PIPELINE_BIND_POINT_COMPUTE, P.real.layout, 0, 6, wr);
+    for (int pass = 0; pass < 3; pass++) {
+        int32_t pc[5] = {(int32_t)j->w, (int32_t)j->h, (int32_t)s->w, (int32_t)s->h, pass};
+        uint32_t px = pass == 2 ? 8 : 64;
+        vkCmdPushConstants(cb, P.real.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
+        vkCmdDispatch(cb, (j->w + px - 1) / px, (j->h + px - 1) / px, 1);
+        full_barrier(cb);
+    }
+}
+
+// This frame's HUD-less image becomes the previous one for the next frame's character motion and show_real
 static void keep_prev(VkCommandBuffer cb, const VkFgJob *j) {
     if (!fg_image(cb, &P.prev, j->hudless_format, j->w, j->h, VK_IMAGE_USAGE_TRANSFER_DST_BIT, "previous HUD-less")) {
         P.prev_ok = 0;
@@ -420,6 +453,9 @@ VkImage vk_fg_record(VkCommandBuffer cb, VkImage color, VkFormat fmt, int w, int
     memcpy(f.cam_up, j->up, sizeof f.cam_up), memcpy(f.cam_right, j->right, sizeof f.cam_right);
     memcpy(f.cam_fwd, j->fwd, sizeof f.cam_fwd);
     full_barrier(cb);   // the replay's writes (earlier submissions) and the present's crop copy
+    VkImageView *views = P.views[++P.vring % 8];
+    for (size_t i = 0; i < sizeof P.views[0] / sizeof *views; i++)
+        if (views[i]) vkDestroyImageView(vk_ctx()->device, views[i], NULL), views[i] = VK_NULL_HANDLE;
     int chars = char_motion(cb, j);
     if (!fg_dispatch(cb, &cfg, &f)) {
         rt_log("fg: the FSR 3 frame interpolation failed (see the [fg] line above): frame generation off for this run");
@@ -427,6 +463,7 @@ VkImage vk_fg_record(VkCommandBuffer cb, VkImage color, VkFormat fmt, int w, int
         return VK_NULL_HANDLE;
     }
     full_barrier(cb);
+    show_real(cb, j, color);
     keep_prev(cb, j);
     static int first, first_chars;
     if (chars && !first_chars++) rt_log("fg: character motion measured from the images (fg_charmv)");

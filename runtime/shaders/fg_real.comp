@@ -1,0 +1,58 @@
+#version 450
+#extension GL_EXT_shader_image_load_formatted : require
+// Frame generation (vk_fg.c show_real): sparks, trails, explosions and fast limbs have no right motion vector, so the
+// generated picture shows them twice or torn. Where the game's two pictures clearly differ along the vectors, the
+// game's own newest picture is shown instead. A half mix of the two would show everything twice: only the last 8
+// pixels at the edge are mixed. Passes: 0 the difference of each 8x8 tile, 1 which tiles switch, 2 the picture.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D cur_tex;    // this frame's HUD-less image (UNORM bytes)
+layout(binding = 1) uniform sampler2D prev_tex;   // the previous frame's
+layout(binding = 2) uniform sampler2D mv_tex;     // previous minus current position, in the scene's pixels
+layout(binding = 3) uniform sampler2D real_tex;   // this frame with its HUD
+layout(binding = 4, r32f) uniform image2D tile_img;   // left half: the tiles' difference, 0..255; right half: 1 switches
+layout(binding = 5) uniform image2D out_img;      // the generated picture
+layout(push_constant) uniform P { ivec2 size; ivec2 scene; int pass_; } pc;
+
+const float LIMIT = 25.0;   // of 255, over about 40 pixels; from ten captured battle frames, 2026-12-24
+ivec2 tiles = imageSize(tile_img) / ivec2(2, 1);
+
+float differs(ivec2 cur, ivec2 prev) {
+    return dot(abs(texelFetch(cur_tex, clamp(cur, ivec2(0), pc.size - 1), 0).rgb -
+                   texelFetch(prev_tex, clamp(prev, ivec2(0), pc.size - 1), 0).rgb), vec3(255.0 / 3.0));
+}
+
+float around(ivec2 t) {
+    float sum = 0.0;
+    for (int y = -2; y <= 2; y++)
+        for (int x = -2; x <= 2; x++) sum += imageLoad(tile_img, clamp(t + ivec2(x, y), ivec2(0), tiles - 1)).r;
+    return sum / 25.0;
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, pc.pass_ == 2 ? pc.size : tiles))) return;
+    if (pc.pass_ == 0) {
+        float sum = 0.0;
+        for (int y = 1; y < 8; y += 2)
+            for (int x = 1; x < 8; x += 2) {
+                ivec2 a = min(p * 8 + ivec2(x, y), pc.size - 1);
+                ivec2 mv = ivec2(round(texelFetch(mv_tex, a * pc.scene / pc.size, 0).xy * vec2(pc.size) / vec2(pc.scene)));
+                sum += max(differs(a, a + mv), differs(a - mv, a));   // what is here now, and what has just left
+            }
+        imageStore(tile_img, p, vec4(sum / 16.0));
+    } else if (pc.pass_ == 1) {
+        float most = 0.0;
+        for (int y = -1; y <= 1; y++)
+            for (int x = -1; x <= 1; x++) most = max(most, around(p + ivec2(x, y)));
+        imageStore(tile_img, p + ivec2(tiles.x, 0), vec4(most > LIMIT ? 1.0 : 0.0));
+    } else {
+        vec2 at = (vec2(p) + 0.5) / 8.0 - 0.5, f = fract(at);
+        float real = 0.0;
+        for (int i = 0; i < 4; i++) {
+            ivec2 c = ivec2(i & 1, i >> 1);
+            vec2 w = mix(1.0 - f, f, vec2(c));
+            real += w.x * w.y * imageLoad(tile_img, clamp(ivec2(floor(at)) + c, ivec2(0), tiles - 1) + ivec2(tiles.x, 0)).r;
+        }
+        if (real > 0.0) imageStore(out_img, p, mix(imageLoad(out_img, p), texelFetch(real_tex, p, 0), real));
+    }
+}

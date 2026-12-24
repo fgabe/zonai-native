@@ -45,6 +45,20 @@ result by a lenient colour-similarity test (`ffx_frameinterpolation.h`, `fGameMv
   (`shaders/fg_charmv.comp`, `HWAOI_FG_CHAR_MOTION=1`, off by default): tears crowds into blocks and smears limbs and
   capes. Image matching is a dead end here.
 
+### Trails, sparks, explosions: `HWAOI_FG_REAL=1` (off by default)
+
+Effects are blended into the scene without depth, so they get the motion of what is behind them and are shown twice or
+torn. With `HWAOI_FG_REAL=1` (`shaders/fg_real.comp`, `show_real`) the generated picture shows the game's newest picture
+where its last two differ by more than 25 of 255 along the vectors, over about 40 pixels.
+
+- Seen 2026-12-24 in ten captured frames of a battle with the camera turning, the same frame with and without: slashes,
+  glows, flames and torn enemies are whole. It changed 2-29% of the picture; those places move at the game's 60 fps, not
+  120. The game ran at the same rate. Left at the edges: a doubled club tip, a missing foot, a letter mixed in a name.
+- **Not judged in motion yet**, which is why it is off.
+- Tried before it, dropped: the effects' quads drawn into the vectors at their own depth (whole quads; only where they
+  changed the picture; only where the two pictures agree better). The last scored better in every frame measured and
+  still broke explosions and weapons into pieces: judge the generated pictures, not that score.
+
 ## Step 2b: the characters' own motion (runtime/vk_charmv.c)
 
 Judged in a battle with the merged motion above: the player is clean when running, turning and attacking; nearby
