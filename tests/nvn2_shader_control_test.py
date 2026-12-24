@@ -57,6 +57,7 @@ def source():
 #include <stdlib.h>
 #include <string.h>
 #include "gfx.h"
+#include "gfx_texel_reflect.h"
 #include "nvn_geometry_control.h"
 #ifdef _WIN32
 #include <windows.h>
