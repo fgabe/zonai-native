@@ -1,9 +1,9 @@
 # Frame generation (AMD FSR 3 frame interpolation)
 
-Status 2026-12-24: **step 2 done for the camera; the characters' own motion (step 2b) works in a battle; step 3 is open.**
+Status 2026-12-24: **step 2 done for the camera; the characters' own motion (step 2b) works in a battle; step 3 (shown between the
+game's frames) runs in a battle; its look on a 120 Hz screen is not judged yet.**
 Step 1 (886cb63): the SDK and the driver build into the game. Step 2: with `HWAOI_FRAME_GEN=1` the inputs are gathered
-and the interpolated frame is made at every present (it is not yet presented at twice the rate: the frame counter
-stays at 60). Without the variable none of it runs.
+and the interpolated frame is made at every present. Without the variable none of it runs.
 
 ## Step 2 as built (runtime/vk_fg.c, vk_temporal.c, gfx_present.c)
 
@@ -116,14 +116,23 @@ Frame structure from `docs/hwaoi/temporal-recon.md` (measured on the battle repl
 Reference: Savage Wind `runtime/nvn/vulkan/exec.c` (search "frame generation") and `docs/SAVAGE-WIND.md`
 "Frame generation (AMD FSR 3)", in `~/Projects/SavageWindRecomp-src/repo`.
 
-## Step 3: presenting (`runtime/gfx_present.c`)
+## Step 3: presenting (`runtime/gfx_present.c`, `runtime/vk_backend.c`)
 
-The interpolated image goes through the same present path as a real frame (crop, scaling, SMAA, HDR10, overlay).
-Savage Wind (`device.c` `present_locked`, `present_wait_turn`): the present thread waits until each frame of a pair is
-drawn (its submission's timeline value), presents the generated frame at once and the real one half a frame interval
-later, as AMD's frame interpolation swapchain does; the swapchain gets one more image for the queued pair, and
-acquire/present share a lock. Their first two attempts paced by the CPU clock and ghosted on G-SYNC; pace by GPU
-completion.
+- One present makes both pictures: two swapchain images are acquired and drawn in one submission (`record_picture`:
+  SMAA, colour or HDR10, scaling, overlay), the generated one first. Drawn separately, the game's own picture would
+  wait in the queue behind the next frame's rendering.
+- The present thread waits until the pair is drawn, presents the generated picture, and the game's own half a frame
+  interval later (`pair_wait`; the interval is smoothed over the game's presents). A thread waiting in
+  `vk_present_drain` for the next queued present ends that wait early. The swapchain gets one image more.
+- Only on a screen of 100 Hz or more, and not while our menu is open; `HWAOI_FG_PAIR=1` or `0` overrides the screen.
+  At 60 Hz with vertical sync the second picture would halve the game's speed.
+- The game's own picture is shown half a frame later than without frame generation.
+- The overlay shows the pictures on screen and the game's frames apart (`vk_fg_rate`). `HWAOI_TRACE=present` logs each
+  pair's gap.
+
+- Measured 2026-12-24 (1440p, RTX 3070 Ti, immediate mode, no screen of 100 Hz attached): the same build and route,
+  the last 48 s mostly battle: 59.2 fps without pairs, 59.4 with. Every battle frame had its pair; generated to real
+  8.3 ms (5th percentile about 5), real to next generated 8.4 ms (95th about 13, it follows when the GPU is done).
 
 ## Settings to add
 

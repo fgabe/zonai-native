@@ -113,7 +113,8 @@ uint32_t vk_crumbs_draw(const VkDrawNote *n);    // keeps the note and returns t
 // window on first use. A minimised window or a lost swapchain skips the frame. Calls serialise on an internal lock.
 void vk_present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]);
 // vk_present_image split in two: vk_present_blit submits the blit and leaves the present waiting, vk_present_flip
-// queues it. The next blit or a swapchain rebuild queues a waiting present first.
+// queues it. With frame generation a blit can leave two: vk_present_flip queues the next one and returns how many still
+// wait (vk_present_waiting: the count now). The next blit or a swapchain rebuild queues the waiting ones first.
 void vk_present_blit(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]);
 // FSR 1 on the present (vk_fsr.c): records EASU (+ RCAS) of src's crop rectangle {x, y, w, h} into the rectangle out
 // {x, y, w, h} of dst, a swapchain image in TRANSFER_DST; src is in GENERAL and fmt its format. 0 = nothing recorded
@@ -148,7 +149,8 @@ VkImageView vk_hdr_ui_target(VkCommandBuffer cb, uint32_t w, uint32_t h);
 void vk_hdr_ui_compose(VkCommandBuffer cb, VkImageView dst_view, VkFormat fmt, uint32_t w, uint32_t h);
 void vk_hdr_to_srgb8(const uint8_t *in, uint8_t *out, size_t px, int a2r);
 void vk_hdr_release(void);   // before the device goes away
-void vk_present_flip(void);
+int vk_present_flip(void);
+int vk_present_waiting(void);
 // Before vk_present_image or vk_present_blit: the game's frame that call shows, as aod_fg_frame_end numbered it
 // (aod_dlss.h), so frame generation finds the scene that belongs to the picture. 0, or no call: none of the game's.
 void vk_present_frame(uint32_t fg_frame);

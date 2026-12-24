@@ -48,7 +48,7 @@ typedef struct {
 static PlatMutex pl = PLAT_MUTEX_INIT;
 static PlatCond pcv = PLAT_COND_INIT;   // job queued, job taken, job submitted
 static PresentJob job;
-static int pending, busy, present_thread;
+static int pending, busy, present_thread, draining;   // draining: threads inside vk_present_drain
 
 // Sleeps on a high-resolution timer to 1 ms before at, then yields until at: the timer alone wakes up to ~0.5 ms late.
 static void wait_until(uint64_t at) {
@@ -75,9 +75,20 @@ static int present_hold(void) {
     return on;
 }
 
+// Frame generation: the generated picture went out at shown, the game's own follows half a frame interval later, or at
+// once when a thread waits for the present queued behind it.
+static void pair_wait(uint64_t shown, uint64_t interval) {
+    uint64_t at = shown + interval / 2, now;
+    plat_mutex_lock(&pl);
+    while (!(pending && draining) && (now = kern_now_ns()) + 1000000 < at) plat_cond_wait_ns(&pcv, &pl, at - now - 1000000);
+    int go = pending && draining;
+    plat_mutex_unlock(&pl);
+    while (!go && kern_now_ns() < at) plat_yield();
+}
+
 static void present_main(void *arg) {
     (void)arg;
-    uint64_t last = 0, last_queued = 0;
+    uint64_t last = 0, last_queued = 0, interval = 1000000000ull / 60;
     plat_mutex_lock(&pl);
     for (;;) {
         while (!pending) plat_cond_wait(&pcv, &pl);
@@ -100,15 +111,23 @@ static void present_main(void *arg) {
         plat_mutex_unlock(&pl);
         uint64_t t0 = kern_now_ns();
         if (present_hold()) wait_until(j.at);
-        uint64_t t1 = kern_now_ns();
-        vk_present_flip();
+        // a pair is timed from when it is drawn: timed from the submission, the GPU's own delay would eat into the gap
+        if (vk_present_waiting() > 1) vk_sync_fence_wait(f, 100000000ull);
+        uint64_t t1 = kern_now_ns(), t2 = 0;
+        if (last_queued && j.queued > last_queued && j.queued - last_queued < 50000000ull)
+            interval = (interval * 7 + (j.queued - last_queued)) / 8;
+        if (vk_present_flip()) {
+            pair_wait(t1, interval);
+            t2 = kern_now_ns();
+            vk_present_flip();
+        }
         // TOTK_TRACE=present: one line per present: the host present's interval, the interval of the game's present
         // calls (when the host present went out before back-edge pacing), the wait and how far past its target it went
         if (rt_trace & RT_TRACE_PRESENT)
-            rt_log("present: frame %llu interval %.3f ms, game %.3f ms, waited %.3f ms, %.3f ms past target",
+            rt_log("present: frame %llu interval %.3f ms, game %.3f ms, waited %.3f ms, %.3f ms past target, pair gap %.3f ms",
                    (unsigned long long)j.frame, last ? (t1 - last) / 1e6 : 0.0,
                    last_queued ? (j.queued - last_queued) / 1e6 : 0.0, (t1 - t0) / 1e6,
-                   j.at && t1 > j.at ? (t1 - j.at) / 1e6 : 0.0);
+                   j.at && t1 > j.at ? (t1 - j.at) / 1e6 : 0.0, t2 ? (t2 - t1) / 1e6 : 0.0);
         last = t1;
         last_queued = j.queued;
         vk_pipeline_autosave();   // starts the autosave thread once
@@ -120,7 +139,10 @@ static void present_main(void *arg) {
 void vk_present_drain(void) {
     uint64_t p0 = perf_begin();
     plat_mutex_lock(&pl);
+    draining++;
+    plat_cond_broadcast(&pcv);
     while (pending || busy) plat_cond_wait(&pcv, &pl);
+    draining--;
     plat_mutex_unlock(&pl);
     perf_end(PERF_DRAIN, p0);
 }

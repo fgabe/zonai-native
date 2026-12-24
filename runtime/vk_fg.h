@@ -1,11 +1,12 @@
 // Frame generation (vk_fg.c, HWAOI_FRAME_GEN=1): AMD FSR 3 frame interpolation (vk_framegen.cpp) between each two
 // frames the game draws. Step 2 of docs/hwaoi/frame-generation.md: the inputs are gathered and the interpolated frame
-// is made at the present; presenting it at twice the rate (the pacing) is step 3. Off: none of this runs.
+// is made at the present, which shows it half a frame before the game's own (step 3). Off: none of this runs.
 #pragma once
 #include "vk_exec.h"
 #include "vk_temporal.h"
 
 int vk_fg_fsr_wanted(void);   // HWAOI_FRAME_GEN=1 (fixed for the run)
+double vk_fg_fsr_rate(void);   // gfx_present.c: pictures shown per frame of the game (1: none added)
 int vk_fg_stencil_view(void);   // HWAOI_FG_VIEW=stencil (with frame generation): the motion pass paints the stencil
 
 // ---- the replaying thread

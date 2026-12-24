@@ -15,6 +15,7 @@
 #include "aod_dlss.h"
 #include "cfg.h"
 #include "host.h"
+#include "vk_fg.h"
 #include "platform/platform.h"
 
 typedef struct {
@@ -226,9 +227,9 @@ int vk_fg_offered(void) {
     return c && c->props.vendorID == 0x10de && vk_fg_files_present();
 }
 
-int vk_fg_factor(void) { return aod_fg_factor(); }
+int vk_fg_factor(void) { return vk_fg_fsr_wanted() ? 2 : aod_fg_factor(); }
 int vk_fg_max(void) { return aod_fg_max(); }
-double vk_fg_rate(void) { return aod_fg_rate(); }
+double vk_fg_rate(void) { return vk_fg_fsr_wanted() ? vk_fg_fsr_rate() : aod_fg_rate(); }
 
 // ---- one frame
 
