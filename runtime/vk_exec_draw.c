@@ -3625,7 +3625,7 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
                      (uint32_t)d->base_instance);
     ex->recorded++;
     VkCharDraw cd = {.count = (uint32_t)d->count, .instances = d->instances > 0 ? (uint32_t)d->instances : 1,
-                     .base_instance = (uint32_t)d->base_instance, .base_vertex = d->base_vertex, .indexed = 1, .index_addr = d->ibuf};
+                     .base_instance = (uint32_t)d->base_instance, .base_vertex = base /* ui_edges' copy */, .indexed = 1, .index_addr = d->ibuf};
     capture_character(ex, &cd);
     note_work(ex, 0, (uint64_t)d->count * (uint64_t)(d->instances > 0 ? d->instances : 1));
 }

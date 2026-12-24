@@ -20,7 +20,7 @@
 //   (vk_present_drain) before it submits anything, so the inputs are not overwritten before the interpolation reads
 //   them.
 //
-// Step 2 (this file): the frame is made but not presented at twice the rate; HWAOI_FG_VIEW=generated shows it in
+// The frame made here is shown between the game's (gfx_present.c, pair_wanted); HWAOI_FG_VIEW=generated shows it in
 // place of the game's frame (a frame behind), =debug the SDK's debug view, =hudless the HUD-less copy (to check it),
 // =stencil the scene's stencil bits as colours (bits 0-1 red, 2-3 green, 4-7 blue: which bits mark characters).
 // HWAOI_FG_LOG=1 logs the inputs every 2 s.
@@ -95,8 +95,7 @@ int vk_fg_fsr_wanted(void) {
     if (on < 0) {
         on = rt_knob("FRAME_GEN", "0") == 1;
         if (on)
-            rt_log("fg: frame generation on (HWAOI_FRAME_GEN=1): AMD FSR 3 frame interpolation; step 2: the frame is "
-                   "made at the present, shown only with HWAOI_FG_VIEW (now %s)",
+            rt_log("fg: frame generation on (HWAOI_FRAME_GEN=1): AMD FSR 3 frame interpolation, HWAOI_FG_VIEW %s",
                    cfg_get("TOTK_FG_VIEW") && *cfg_get("TOTK_FG_VIEW") ? cfg_get("TOTK_FG_VIEW") : "unset");
     }
     return on;

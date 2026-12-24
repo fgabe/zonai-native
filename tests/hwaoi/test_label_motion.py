@@ -50,6 +50,13 @@ class LabelMotion(unittest.TestCase):
             subprocess.run([CC, '-Wall', '-Werror', '-o', exe, c, '-lm'], check=True)
             subprocess.run([exe], check=True, timeout=10)
 
+    def test_capture_uses_the_draws_vertices(self):
+        # above 1080p ui_edges binds a copy of the vertices at a base of its own: with the game's, every health bar
+        # was captured somewhere else (2026-12-24)
+        source = (ROOT / 'runtime/vk_exec_draw.c').read_text()
+        draw = re.search(r'ui_edges\(ex, d, &base\);.*?capture_character', source, re.S).group(0)
+        self.assertRegex(draw, r'\.base_vertex = base\b')
+
 
 if __name__ == '__main__':
     unittest.main()

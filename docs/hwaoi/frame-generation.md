@@ -65,7 +65,7 @@ Judged 2026-12-24 at 2560x1440 on an RTX 3070 Ti, only generated frames shown, t
 with and without it: without it nearby enemies get double heads, ghost horns and see-through bodies while the camera
 turns; with it they are solid, limbs and weapons included. 180-193 character draws a frame, 97-99% matched, up to
 26 MiB of positions. Blurred patches remain here and there in dense crowds (not traced: wrong matches between identical
-enemies, or surfaces hidden in the frame before). Names and health bars over the characters still double. The cost was
+enemies, or surfaces hidden in the frame before). Names and health bars: next section. The cost was
 not measured on its own.
 
 Savage Wind's `mvec.c` (PR #194) gave the idea of matching draws; it was dropped there because foliage matched the wrong
@@ -116,24 +116,39 @@ Frame structure from `docs/hwaoi/temporal-recon.md` (measured on the battle repl
 Reference: Savage Wind `runtime/nvn/vulkan/exec.c` (search "frame generation") and `docs/SAVAGE-WIND.md`
 "Frame generation (AMD FSR 3)", in `~/Projects/SavageWindRecomp-src/repo`.
 
-### Names over the characters
+### Names and health bars over the characters
 
-The game draws the names and health bars with the HUD's vertex shaders into the scene's picture, after the scene's end
-and before its own sharpening (RCAS). So they are in the HUD-less image and had the motion of whatever is behind them.
+The game draws them with the HUD's vertex shaders into the scene's picture, after the scene's end and before its own
+sharpening (RCAS). So they are in the HUD-less image and had the motion of whatever is behind them.
 
-- The names' draws (vertex shader `e5853e950e0f9379`, depth test on, no depth write, between the scene's end and the
-  HUD-less copy) are captured like the characters', into buffers of their own.
-- A name is matched by its place: its matrix gives the position on the 1920x1080 canvas and the scene depth, the camera's
-  reprojection says where that was last frame, and the nearest one of the same shape within 60 canvas units is taken.
-- Its motion is drawn into the vectors when the HUD-less image is taken, where it is in front of the scene. A name
-  without a match keeps the motion of what is behind it.
-- The log's `fg: characters:` line counts the labels captured and matched.
-- **The small health bars are left out.** Tried 2026-12-24 with a fast camera turn: with a motion of their own they were
-  as broken up in a crowd as without. Compare only builds that both have the characters' motion, and judge by the
-  window (`HWAOI_SHOTS` saves the game's own frames).
-- Measured 2026-12-24 (1440p, RTX 3070 Ti, a battle with the camera turning, one run each, 24 pictures): names
-  scrambled without this, readable with it but for one partly doubled; unbroken enemy bars 6% without, 5% with; 59.5
-  fps without, 59.9 with.
+- Their draws (vertex shaders `e5853e950e0f9379` for names, `6914f8cefd4bced2` for bars; depth test on, no depth write,
+  between the scene's end and the HUD-less copy) are captured like the characters', into buffers of their own.
+- A label is matched by its place: its matrix gives the position on the 1920x1080 canvas and the scene depth, the
+  camera's reprojection says where that was last frame, and the nearest one of the same shape within 60 canvas units is
+  taken. Without a match it keeps the motion of what is behind it.
+- Its motion is drawn into the vectors when the HUD-less image is taken, where it is in front of the scene, and its
+  depth into the depth copy: the SDK gives a pixel the motion of the nearest surface that lands on it.
+- Above 1080p `ui_edges` draws the bars from a copy of their vertices at another base. The capture has to use that base
+  (it did not at first, and an earlier version of this page concluded that motion does not help the bars).
+
+Characters: a match that puts a vertex more than about 1.5 m from where the camera's motion alone would is another enemy
+of the same kind, and is dropped per pixel (`REACH`).
+
+Measured 2026-12-24 (1440p, RTX 3070 Ti, a battle with the camera turning about 90 pixels a frame, one run of 10 raw
+captures each, bars found in both real frames):
+
+| | bars with their own motion throughout | bars whole in the generated frame |
+|---|---|---|
+| before (wrong vertices) | 12% | 34% |
+| motion | 94% | 63% |
+| motion and depth | 98% | 64% |
+| and without wrong enemy matches | 89% | 71% |
+
+The runs differ in what is on screen, and bars that the HUD covers count as not whole. Of the 24 bars that were not whole
+in the last run, most of the nine looked at were under the mission banner.
+
+Left: a bar next to a name takes the name's motion, whose quad (402x87 pixels) is far larger than its text; an enemy that
+just came into view has no last frame. Judge by raw images or the window (`HWAOI_SHOTS` saves the game's own frames).
 
 ## Step 3: presenting (`runtime/gfx_present.c`, `runtime/vk_backend.c`)
 

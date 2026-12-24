@@ -10,10 +10,10 @@
 // Matching: the same shader, index data and counts, and of those the nearest by the first values of its constant blocks
 // (the object's first bone or world matrix: absolute differences, so the position in world units outweighs rotation).
 //
-// The names over the characters are drawn into the scene's picture too, by one of the HUD's shaders after the scene's end
-// (frame dump of 2026-12-24, pass 0365), and would get the motion of what is behind them. They are captured the same
-// way, into frames of their own, and resolved when the HUD-less image is taken. Each is looked for where the camera's
-// motion says it was last frame. The small health bars are left out: their own motion brought nothing.
+// The names and health bars over the characters are drawn into the scene's picture too, by the HUD's shaders after the
+// scene's end (frame dump of 2026-12-24, passes 0362 and 0365), and would get the motion of what is behind them. They
+// are captured the same way, into frames of their own, and resolved when the HUD-less image is taken. Each is looked for
+// where the camera's motion says it was last frame.
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,11 +33,13 @@ enum { MAX_DRAWS = 2048, MAX_PIPES = 1024, FEAT_BLOCKS = 4, FEAT = 12 * FEAT_BLO
 #define LABEL_BYTES (1ull << 20)   // a name is a quad or a few
 // The vertex shader of the names, its SPIR-V hash as passes.txt names it. Its first block: the projection (rows 2-5 by
 // column) and at row 6 the element's matrix, whose last column is its place on the 1920x1080 canvas and its depth.
-// (The bars' and most of the HUD's is 6914f8cefd4bced2, with the same block.)
+// The bars' has the same block; most of the HUD uses it too, without the depth test.
 #define NAME_VS 0xe5853e950e0f9379ull
+#define BAR_VS 0x6914f8cefd4bced2ull
 #define MAX_BYTES (96ull << 20)   // shortcut: a fuller frame leaves its last draws without motion; raise it if the log says so
 
-typedef struct { uint64_t key; VkDeviceSize off; uint32_t verts; int taken; float feat[FEAT]; } Draw;
+typedef struct { uint64_t key; VkDeviceSize off; uint32_t verts; int taken; const void *match; float feat[FEAT]; } Draw;   // match: last frame's Draw
+
 typedef struct { VkBuffer buf; VmaAllocation mem; VkDeviceSize cap, used; Draw *d; int n; uint64_t serial; } Frame;
 typedef struct { const GfxShader *vs; VkPipelineLayout layout; uint64_t state; VkPipeState s; VkPipeline pipe; int ready; } Pipe;
 
@@ -55,7 +57,7 @@ static struct {
     VkDeviceSize want;         // what the fullest frame asked for
     VkDescriptorSetLayout dsl;
     VkPipelineLayout layout;
-    VkPipeline pipe;
+    VkPipeline pipe, zpipe;    // zpipe: the labels' depth, NULL without blending of R32F
     // the capture pipelines: added by the replaying thread, built by a thread of their own
     Pipe p[MAX_PIPES];
     volatile int np, stop;
@@ -85,7 +87,7 @@ static int frame_buffer(Frame *f, VkDeviceSize cap) {
     return 1;
 }
 
-typedef struct { float size[2], tolerance, limit; uint32_t minus_w, label; } Push;   // fg_objmv.frag
+typedef struct { float size[2], tolerance, limit; uint32_t minus_w, label; float reach, pad, reproject[16]; } Push;   // fg_objmv.frag
 
 typedef struct { VkBuffer buf; VmaAllocation mem; } Old;
 static void old_free(void *arg) {   // completion thread
@@ -168,6 +170,16 @@ static int init(void) {
         .stageCount = 2, .pStages = st, .pVertexInputState = &in, .pInputAssemblyState = &ia, .pViewportState = &vp,
         .pRasterizationState = &rs, .pMultisampleState = &ms, .pColorBlendState = &bl, .pDynamicState = &dy, .layout = C.layout};
     VkResult r = vkCreateGraphicsPipelines(c->device, VK_NULL_HANDLE, 1, &pi, NULL, &C.pipe);
+    VkFormatProperties fp;
+    vkGetPhysicalDeviceFormatProperties(c->phys, VK_FORMAT_R32_SFLOAT, &fp);
+    if (r == VK_SUCCESS && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT)) {
+        fmt = VK_FORMAT_R32_SFLOAT;
+        at = (VkPipelineColorBlendAttachmentState){.blendEnable = VK_TRUE, .srcColorBlendFactor = VK_BLEND_FACTOR_ONE,
+            .dstColorBlendFactor = VK_BLEND_FACTOR_ONE, .colorBlendOp = VK_BLEND_OP_MAX, .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+            .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE, .alphaBlendOp = VK_BLEND_OP_MAX, .colorWriteMask = 1};   // (reversed: nearer is larger)
+        if (vkCreateGraphicsPipelines(c->device, VK_NULL_HANDLE, 1, &pi, NULL, &C.zpipe) != VK_SUCCESS) C.zpipe = VK_NULL_HANDLE;
+    }
+    if (!C.zpipe) rt_log("fg: no blending of R32F here: the names and bars stay out of the depth");
     vkDestroyShaderModule(c->device, vm, NULL), vkDestroyShaderModule(c->device, fm, NULL);
     for (int i = 0; i < 2; i++)
         if (!(C.f[i].d = malloc(sizeof(Draw) * MAX_DRAWS)) || !frame_buffer(&C.f[i], START_BYTES) ||
@@ -256,7 +268,9 @@ void vk_charmv_draw(VkExec *ex, const VkPipeState *s, VkPipeline pipe, const VkP
     }
     if (!s->ds.dt || s->ds.dw || !ex->depth.image) return;
     uint64_t scene = vk_temporal_ended();
-    if (!scene || scene == C.labels_done || vk_temporal_spirv_hash(s->vs) != NAME_VS || !init()) return;
+    if (!scene || scene == C.labels_done) return;
+    uint64_t vs = vk_temporal_spirv_hash(s->vs);
+    if ((vs != NAME_VS && vs != BAR_VS) || !init()) return;
     float block[36], at[3];
     if (!vk_exec_ubo_read(ex, 0, 0, 0, block, sizeof block) || !label_place(block, at)) return;
     Frame *f = &C.label[C.label_cur];
@@ -298,51 +312,66 @@ static void barrier(VkCommandBuffer cb) {
     vkCmdPipelineBarrier2(cb, &di);
 }
 
-// The motion of f's draws since q, drawn into mv. reproject: they are labels, matched by place. Returns the
-// number matched.
-static int resolve(VkExec *ex, const Frame *f, Frame *q, const float *reproject, VkImageView mv, VkImageView depth,
-                   VkSampler samp, uint32_t w, uint32_t h) {
+// How far a character's vertex can move in a frame by itself, in clip units across: about 1.5 m, times the
+// projection's 1.5. Farther is another enemy of the same kind.
+#define REACH 225.0f
+
+// f's matched draws into view (w x h) with pipe, the depth test's image or whatever else is bound as tex
+static void draw_matched(VkExec *ex, const Frame *f, const Frame *q, VkPipeline pipe, uint32_t label, const float *reproject,
+                         VkImageView view, VkImageView tex, VkSampler samp, uint32_t w, uint32_t h) {
     VkCommandBuffer cb = ex->cb;
-    int matched = 0;
-    barrier(cb);
-    VkRenderingAttachmentInfo at = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = mv,
+    VkRenderingAttachmentInfo at = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = view,
                                     .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
                                     .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
     VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {w, h}}, .layerCount = 1,
                           .colorAttachmentCount = 1, .pColorAttachments = &at};
     vkCmdBeginRendering(cb, &ri);
-    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, C.pipe);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     VkViewport vp = {0, (float)h, (float)w, -(float)h, 0, 1};   // as the game's: window y grows downwards
     VkRect2D sc = {{0, 0}, {w, h}};
     vkCmdSetViewportWithCount(cb, 1, &vp);
     vkCmdSetScissorWithCount(cb, 1, &sc);
-    Push pc = {{(float)w, (float)h}, 0.002f, (float)w * 0.25f, C.minus_w, reproject != NULL};
+    Push pc = {{(float)w, (float)h}, 0.002f, (float)w * 0.25f, C.minus_w, label, reproject ? REACH : INFINITY};
+    if (reproject) memcpy(pc.reproject, reproject, sizeof pc.reproject);
     vkCmdPushConstants(cb, C.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
-    VkDescriptorImageInfo zi = {samp, depth, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo zi = {samp, tex, VK_IMAGE_LAYOUT_GENERAL};
     VkWriteDescriptorSet wr = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .descriptorCount = 1,
                                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &zi};
     rec_push(vk_pipeline_push_fn(), cb, VK_PIPELINE_BIND_POINT_GRAPHICS, C.layout, 0, 1, &wr);
     for (int i = 0; i < f->n; i++) {
-        const Draw *a = &f->d[i];
-        Draw *m = NULL;
-        double best = INFINITY;
-        for (int j = 0; j < q->n; j++) {
-            Draw *b = &q->d[j];
-            if (b->key != a->key || b->taken) continue;
-            double e = reproject ? label_distance(a->feat, b->feat, reproject) : distance(a, b, best);
-            if (e < best) best = e, m = b;
-        }
+        const Draw *a = &f->d[i], *m = a->match;
         if (!m) continue;
-        m->taken = 1;
         VkBuffer bufs[2] = {f->buf, q->buf};
         VkDeviceSize offs[2] = {a->off, m->off};
         vkCmdBindVertexBuffers2(cb, 0, 2, bufs, offs, NULL, NULL);
         vkCmdDraw(cb, a->verts, 1, 0, 0);
-        matched++;
     }
     vkCmdEndRendering(cb);
-    barrier(cb);   // the motion vectors; and last frame's buffer is written next
+    barrier(cb);   // what was drawn; and last frame's buffer is written next
     ex->recorded += 10;
+}
+
+// The motion of f's draws since q, drawn into mv. labels: they are matched by place, and their depth goes
+// into depth too: frame interpolation gives a pixel the motion of the nearest surface that lands on it, so a label
+// with the depth of what is behind it loses to every character in between. Returns the number matched.
+static int resolve(VkExec *ex, Frame *f, Frame *q, int labels, const float *reproject, VkImageView mv, VkImageView depth,
+                   VkSampler samp, uint32_t w, uint32_t h) {
+    int matched = 0;
+    for (int i = 0; i < f->n; i++) {
+        Draw *a = &f->d[i], *m = NULL;
+        double best = INFINITY;
+        for (int j = 0; j < q->n; j++) {
+            Draw *b = &q->d[j];
+            if (b->key != a->key || b->taken) continue;
+            double e = labels ? label_distance(a->feat, b->feat, reproject) : distance(a, b, best);
+            if (e < best) best = e, m = b;
+        }
+        a->match = m;
+        if (m) m->taken = 1, matched++;
+    }
+    barrier(ex->cb);
+    draw_matched(ex, f, q, C.pipe, labels != 0, reproject, mv, depth, samp, w, h);
+    if (labels && C.zpipe) draw_matched(ex, f, q, C.zpipe, 2, reproject, depth, mv, samp, w, h);
     return matched;
 }
 
@@ -353,14 +382,14 @@ void vk_charmv_labels(VkExec *ex, uint64_t scene, const float *reproject, VkImag
     Frame *f = &C.label[C.label_cur], *q = &C.label[!C.label_cur];
     if (f->serial != scene) return;
     if (reproject && f->n && q->n && q->serial + 1 == scene)
-        C.st.labels_matched += (uint64_t)resolve(ex, f, q, reproject, mv, depth, samp, w, h);
+        C.st.labels_matched += (uint64_t)resolve(ex, f, q, 1, reproject, mv, depth, samp, w, h);
     C.label_cur = !C.label_cur;
 }
 
-void vk_charmv_resolve(VkExec *ex, VkImageView mv, VkImageView depth, VkSampler samp, uint32_t w, uint32_t h) {
+void vk_charmv_resolve(VkExec *ex, const float *reproject, VkImageView mv, VkImageView depth, VkSampler samp, uint32_t w, uint32_t h) {
     if (!vk_charmv_on() || C.init != 1) return;
     Frame *f = &C.f[C.cur], *q = &C.f[!C.cur];
-    if (f->n && q->n) C.st.matched += (uint64_t)resolve(ex, f, q, NULL, mv, depth, samp, w, h);
+    if (f->n && q->n) C.st.matched += (uint64_t)resolve(ex, f, q, 0, reproject, mv, depth, samp, w, h);
     if (++C.st.frames % 600 == 0) {
         rt_log("fg: characters: per frame %.1f draws captured, %.1f matched, %.1f waiting for a pipeline, %.1f not lists or "
                "strips, %.1f without room (%.1f MiB of %.0f); %d pipelines; labels: %.1f captured, %.1f matched", C.st.draws / 600.0, C.st.matched / 600.0,

@@ -312,7 +312,7 @@ static int size_for(VkCommandBuffer cb, uint32_t w, uint32_t h, uint32_t ow, uin
     VkImageUsageFlags u = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                           VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     int upscaler = backend() != BACKEND_FG;   // frame generation alone: the motion vectors and the depth copy only
-    if (!image2d(w, h, VK_FORMAT_R16G16_SFLOAT, u | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, &T.mv) || !image2d(w, h, VK_FORMAT_R32_SFLOAT, u, &T.zcopy) ||
+    if (!image2d(w, h, VK_FORMAT_R16G16_SFLOAT, u | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, &T.mv) || !image2d(w, h, VK_FORMAT_R32_SFLOAT, u | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, &T.zcopy) ||
         (upscaler && !image2d(ow, oh, VK_FORMAT_R16G16B16A16_SFLOAT, u, &T.out)) ||
         (upscaler && !hdr && !image2d(w, h, VK_FORMAT_R16G16B16A16_SFLOAT, u, &T.cin)) ||
         !image2d(w, h, VK_FORMAT_R32_SFLOAT, u, &T.zprev) || !image2d(w, h, VK_FORMAT_R8_UNORM, u, &T.bias) ||
@@ -527,7 +527,7 @@ static int scene_end(VkExec *ex, uint32_t ow, uint32_t oh, int hdr) {
                                                z->level, z->base_layer, 1, 0)
                          : VK_NULL_HANDLE;
     T.moving = T.dlss_moving = mv_pass(ex, zv, sv, w, h, T.ux, T.uy);
-    vk_charmv_resolve(ex, T.mv.view, T.zcopy.view, T.samp, w, h);
+    vk_charmv_resolve(ex, T.dlss_moving ? T.reproject : NULL, T.mv.view, T.zcopy.view, T.samp, w, h);
     if (!T.dlss_moving) {
         if (!T.cam_ok) T.nocam++;
         if (!T.cam_ok || !T.prev_ok) T.reset = 1;   // TEMPORAL_MV=0 (a test) keeps the history
