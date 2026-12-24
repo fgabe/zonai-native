@@ -489,7 +489,7 @@ LAUNCHER = """#!/bin/sh
 OUT="$(cd "$(dirname "$0")" && pwd)"
 GAME="$OUT/work/build/hwaoi196608"
 mkdir -p "$OUT/work/saves/hwaoi196608" "$OUT/work/logs"
-export HWAOI_GPU=vulkan HWAOI_INPUT="${{HWAOI_INPUT:-auto}}" HWAOI_RUMBLE=0 HWAOI_PROGRESS=1
+export HWAOI_GPU=vulkan HWAOI_INPUT="${{HWAOI_INPUT:-auto}}" HWAOI_PROGRESS=1
 export HWAOI_EXEFS="$OUT/work/game/exefs" HWAOI_PROFILE_DIR="$OUT/work/saves/hwaoi196608"
 export HWAOI_GSV_LOCAL_FRAME_POLICY=1 HWAOI_NATIVE_INFLATE=1 HWAOI_ZLIB_DLL="$GAME/{zlib}"
 export HWAOI_POOL_BACKPRESSURE=1 HWAOI_POOL_DIAG=0 HWAOI_CORE_STALL_DIAG=0

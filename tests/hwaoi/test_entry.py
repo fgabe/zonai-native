@@ -53,6 +53,11 @@ class EntryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 hwaoi.local_output(path, "generated")
 
+    def test_play_launchers_leave_rumble_to_the_player(self):
+        # An environment value beats hwaoi.ini, so a launcher that sets it makes the setting do nothing.
+        for path in ("runtime/main.c", "tools/hwaoi.py", "tools/linux/play.sh", "compiler/backend.py"):
+            self.assertNotIn("HWAOI_RUMBLE", (ROOT / path).read_text(encoding="utf-8"), path)
+
     def test_unmarked_generation_refused(self):
         with tempfile.TemporaryDirectory() as temp:
             with self.assertRaisesRegex(ValueError, "unmarked"):
