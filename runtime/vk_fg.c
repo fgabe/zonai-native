@@ -93,7 +93,7 @@ static int log_on(void) {
 int vk_fg_fsr_wanted(void) {
     static int on = -1;
     if (on < 0) {
-        on = rt_knob("FRAME_GEN", "0") == 1;
+        on = cfg_int("TOTK_FRAME_GEN") == 1;   // 2..6 are NVIDIA's (vk_fg_wanted); "off" reads as 0
         if (on)
             rt_log("fg: frame generation on (HWAOI_FRAME_GEN=1): AMD FSR 3 frame interpolation, HWAOI_FG_VIEW %s",
                    cfg_get("TOTK_FG_VIEW") && *cfg_get("TOTK_FG_VIEW") ? cfg_get("TOTK_FG_VIEW") : "unset");
