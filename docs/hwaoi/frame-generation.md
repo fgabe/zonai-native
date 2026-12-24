@@ -142,6 +142,8 @@ sharpening (RCAS). So they are in the HUD-less image and had the motion of whate
   taken. Without a match it keeps the motion of what is behind it.
 - Its motion is drawn into the vectors when the HUD-less image is taken, where it is in front of the scene, and its
   depth into the depth copy: the SDK gives a pixel the motion of the nearest surface that lands on it.
+- Bars are drawn after names: a name's rectangle (about 402x87) is mostly empty, and gave the bars inside it its own
+  motion (52 pixels off in a captured turn). Still open: characters behind the empty part take the name's motion.
 - Above 1080p `ui_edges` draws the bars from a copy of their vertices at another base. The capture has to use that base
   (it did not at first, and an earlier version of this page concluded that motion does not help the bars).
 

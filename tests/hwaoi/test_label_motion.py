@@ -58,5 +58,17 @@ class LabelMotion(unittest.TestCase):
         self.assertRegex(draw, r'\.base_vertex = base\b')
 
 
+    def test_bars_are_drawn_after_names(self):
+        # a name's rectangle is mostly empty: drawn last, it gave the health bars inside it its own motion (2026-12-24)
+        source = (ROOT / 'runtime/vk_charmv.c').read_text()
+        self.assertIn('r->bar = vs == BAR_VS;', source)
+        order = re.search(r'for \(int i = 0; (i < 2 \* f->n); i\+\+\) \{\s+const Draw \*a = &f->d\[(i % f->n)\].*?'
+                          r'if \(!m \|\| (a->bar != \(i >= f->n\))\) continue;', source, re.S)
+        self.assertIsNotNone(order)
+        bars = [1, 0, 1, 0]   # as the game mixes them
+        drawn = [i % 4 for i in range(8) if bars[i % 4] == (i >= 4)]
+        self.assertEqual(drawn, [1, 3, 0, 2])   # each once, names first
+
+
 if __name__ == '__main__':
     unittest.main()

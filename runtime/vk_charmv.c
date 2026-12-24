@@ -38,7 +38,7 @@ enum { MAX_DRAWS = 2048, MAX_PIPES = 1024, FEAT_BLOCKS = 4, FEAT = 12 * FEAT_BLO
 #define BAR_VS 0x6914f8cefd4bced2ull
 #define MAX_BYTES (96ull << 20)   // shortcut: a fuller frame leaves its last draws without motion; raise it if the log says so
 
-typedef struct { uint64_t key; VkDeviceSize off; uint32_t verts; int taken; const void *match; float feat[FEAT]; } Draw;   // match: last frame's Draw
+typedef struct { uint64_t key; VkDeviceSize off; uint32_t verts; int taken; const void *match; int bar; float feat[FEAT]; } Draw;   // match: last frame's Draw; bar: a label that is a health bar, not a name
 
 typedef struct { VkBuffer buf; VmaAllocation mem; VkDeviceSize cap, used; Draw *d; int n; uint64_t serial; } Frame;
 typedef struct { const GfxShader *vs; VkPipelineLayout layout; uint64_t state; VkPipeState s; VkPipeline pipe; int ready; } Pipe;
@@ -279,6 +279,7 @@ void vk_charmv_draw(VkExec *ex, const VkPipeState *s, VkPipeline pipe, const VkP
     if (!r) return;
     r->key = mix(mix((uintptr_t)s->vs, d->count), d->instances);   // (its vertices are written anew every frame)
     memcpy(r->feat, at, sizeof at);
+    r->bar = vs == BAR_VS;
     C.st.labels++;
 }
 
@@ -338,9 +339,10 @@ static void draw_matched(VkExec *ex, const Frame *f, const Frame *q, VkPipeline 
     VkWriteDescriptorSet wr = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .descriptorCount = 1,
                                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &zi};
     rec_push(vk_pipeline_push_fn(), cb, VK_PIPELINE_BIND_POINT_GRAPHICS, C.layout, 0, 1, &wr);
-    for (int i = 0; i < f->n; i++) {
-        const Draw *a = &f->d[i], *m = a->match;
-        if (!m) continue;
+    // The bars last: they are solid, a name's rectangle is mostly empty and would give a bar inside it the name's motion.
+    for (int i = 0; i < 2 * f->n; i++) {
+        const Draw *a = &f->d[i % f->n], *m = a->match;
+        if (!m || a->bar != (i >= f->n)) continue;
         VkBuffer bufs[2] = {f->buf, q->buf};
         VkDeviceSize offs[2] = {a->off, m->off};
         vkCmdBindVertexBuffers2(cb, 0, 2, bufs, offs, NULL, NULL);
