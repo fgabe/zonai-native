@@ -30,7 +30,6 @@
 #define NFP_R_DEVICE_NOT_FOUND 0x8073u     // nfp: no NFC reader on the host
 #define ACCOUNT_R_INVALID 0x7c67u          // MacNativeGames' result for an unknown user handle or uid
 #define TIME_R_INVALID 0x74u
-#define TIME_R_SOURCE_MISMATCH 0x18074u
 
 static void need(int ok, const char *what) {
     if (!ok) rt_fatal("%s", what);
@@ -707,18 +706,19 @@ static void ov_snapshot_create(Cpu *c) {
     n.steady = steady;
     location_name(n.location);
     n.automatic_correction = 1;
+    n.type = 1;   // as the service: standard system clock (0: an empty snapshot)
     *s = n;
     ret_x(c, 0);
 }
 
-// Result CalculateSpanBetween(TimeSpan *out, const ClockSnapshot &a, const ClockSnapshot &b): nanoseconds
+// bool CalculateSpanBetween(TimeSpan *out, const ClockSnapshot &a, const ClockSnapshot &b): nanoseconds; false when the
+// steady clocks have different sources
 static void ov_span_between(Cpu *c) {
     int64_t *out = arg_p(c, 0);
     const ClockSnapshot *a = arg_p(c, 1), *b = arg_p(c, 2);
-    if (!out || !a || !b) { ret_x(c, TIME_R_INVALID); return; }
-    if (memcmp(a->steady.source, b->steady.source, 16)) { ret_x(c, TIME_R_SOURCE_MISMATCH); return; }
+    if (!out || !a || !b || memcmp(a->steady.source, b->steady.source, 16)) { ret_x(c, 0); return; }
     *out = (b->steady.value - a->steady.value) * 1000000000ll;
-    ret_x(c, 0);
+    ret_x(c, 1);
 }
 
 // TimeSpan CalculateStandardUserSystemClockDifferenceByUser(const ClockSnapshot &a, const ClockSnapshot &b): the
@@ -728,6 +728,31 @@ static void ov_user_difference(Cpu *c) {
     if (!a || !b) rt_fatal("nn::time::CalculateStandardUserSystemClockDifferenceByUser: null snapshot");
     if (memcmp(a->user.point.source, b->user.point.source, 16)) { ret_x(c, 0); return; }
     ret_x(c, (uint64_t)((b->user.offset - a->user.offset) * 1000000000ll));
+}
+
+// PeriodicBenefitClaimResult ClaimPeriodicBenefitWithUserSystemClock(PeriodicBenefitClaimContext *, const ClockSnapshot &,
+// const TimeSpan &, const TimeSpan &, const CheckCalendarTimeCallback *): the once-a-day check of HWAoI's amiibo menu.
+// The SDK's aborts because its own time service was never started; the function behind it needs only the snapshots.
+static void ov_claim_benefit(Cpu *c) {
+    uint64_t fn = ldr_symbol("_ZN2nn4time6detail39ClaimPeriodicBenefitWithUserSystemClockEPNS0_27PeriodicBenefitClaimContext"
+                             "ERKNS0_13ClockSnapshotERKNS_8TimeSpanES9_PKNS0_25CheckCalendarTimeCallbackE");
+    if (!fn) rt_fatal("nn::time::ClaimPeriodicBenefitWithUserSystemClock: the SDK has no detail function");
+    ret_x(c, rt_call(c, fn, 5, arg_x(c, 0), arg_x(c, 1), arg_x(c, 2), arg_x(c, 3), arg_x(c, 4)));
+}
+
+// What it asks for when the correction setting or the time zone changed since the last claim: when that was. The host
+// does not know; a time point without a source is left out.
+static void ov_correction_updated(Cpu *c) {   // (SteadyClockTimePoint *out)
+    SteadyClockTimePoint *out = arg_p(c, 0);
+    if (out) memset(out, 0, sizeof *out);
+    ret_x(c, 0);
+}
+static void ov_location_updated(Cpu *c) {   // (LocationName *out, SteadyClockTimePoint *updated)
+    char *name = arg_p(c, 0);
+    SteadyClockTimePoint *updated = arg_p(c, 1);
+    if (name) location_name(name);
+    if (updated) memset(updated, 0, sizeof *updated);
+    ret_x(c, 0);
 }
 
 // ==== nn::pl shared fonts (shared_font.c). TotK asks for them only from its font loader, only with Simplified Chinese,
@@ -916,6 +941,12 @@ HOST_OVERRIDE("_ZN2nn4time13ClockSnapshot29CreateWithStandardSystemClockEPS1_", 
 HOST_OVERRIDE("_ZN2nn4time20CalculateSpanBetweenEPNS_8TimeSpanERKNS0_13ClockSnapshotES5_", ov_span_between);
 HOST_OVERRIDE("_ZN2nn4time48CalculateStandardUserSystemClockDifferenceByUserERKNS0_13ClockSnapshotES3_",
               ov_user_difference);
+HOST_OVERRIDE("_ZN2nn4time39ClaimPeriodicBenefitWithUserSystemClockEPNS0_27PeriodicBenefitClaimContextERKNS0_13ClockSnapshot"
+              "ERKNS_8TimeSpanES8_PKNS0_25CheckCalendarTimeCallbackE", ov_claim_benefit);
+HOST_OVERRIDE("_ZN2nn4time6detail56GetStandardUserSystemClockAutomaticCorrectionUpdatedTimeEPNS0_20SteadyClockTimePointE",
+              ov_correction_updated);
+HOST_OVERRIDE("_ZN2nn4time6detail35GetDeviceLocationNameAndUpdatedTimeEPNS0_12LocationNameEPNS0_20SteadyClockTimePointE",
+              ov_location_updated);
 
 HOST_OVERRIDE("_ZN2nn2pl22GetSharedFontLoadStateENS0_14SharedFontTypeE", ov_font_state);
 HOST_OVERRIDE("_ZN2nn2pl20GetSharedFontAddressENS0_14SharedFontTypeE", ov_font_address);

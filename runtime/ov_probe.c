@@ -103,6 +103,13 @@ static Ov ovs[] = {
     {"time.CalculateSpanBetween", "_ZN2nn4time20CalculateSpanBetweenEPNS_8TimeSpanERKNS0_13ClockSnapshotES5_"},
     {"time.UserDifference",
      "_ZN2nn4time48CalculateStandardUserSystemClockDifferenceByUserERKNS0_13ClockSnapshotES3_"},
+    {"time.ClaimBenefit",
+     "_ZN2nn4time39ClaimPeriodicBenefitWithUserSystemClockEPNS0_27PeriodicBenefitClaimContextERKNS0_13ClockSnapshot"
+     "ERKNS_8TimeSpanES8_PKNS0_25CheckCalendarTimeCallbackE"},
+    {"time.CorrectionUpdated",
+     "_ZN2nn4time6detail56GetStandardUserSystemClockAutomaticCorrectionUpdatedTimeEPNS0_20SteadyClockTimePointE"},
+    {"time.LocationUpdated",
+     "_ZN2nn4time6detail35GetDeviceLocationNameAndUpdatedTimeEPNS0_12LocationNameEPNS0_20SteadyClockTimePointE"},
     // pl
     {"pl.GetSharedFontLoadState", "_ZN2nn2pl22GetSharedFontLoadStateENS0_14SharedFontTypeE"},
     {"pl.GetSharedFontAddress", "_ZN2nn2pl20GetSharedFontAddressENS0_14SharedFontTypeE", 1},
@@ -465,10 +472,16 @@ static void probe_time(void) {
     CHECK(zero, "ClockSnapshot() did not clear the snapshot");
     CHECK(CALL("time.ClockSnapshot.Create", U(a)) == 0 && CALL("time.ClockSnapshot.Create", U(b)) == 0, "snapshots");
     int64_t span = -1;
-    CHECK(CALL("time.CalculateSpanBetween", U(&span), U(a), U(b)) == 0 && span >= 0, "span between snapshots");
+    CHECK(CALL("time.CalculateSpanBetween", U(&span), U(a), U(b)) == 1 && span >= 0, "span between snapshots");
     CHECK(CALL("time.UserDifference", U(a), U(b)) == 0, "user clock difference");
+    CHECK(a[0xcd] == 1, "the snapshot has no type");
+    uint8_t *at = guest_alloc(0x18), *place = guest_alloc(0x24);
+    memset(at, 0xaa, 0x18);
+    CHECK(CALL("time.CorrectionUpdated", U(at)) == 0 && !at[8] && !at[0x17], "correction time point");
+    memset(at, 0xaa, 0x18);
+    CHECK(CALL("time.LocationUpdated", U(place), U(at)) == 0 && !memcmp(place, a + 0xa8, 0x24) && !at[8], "location");
     b[0x98] ^= 1;   // the steady clock's source id (ClockSnapshot +0x90: value, +0x98: source)
-    CHECK((uint32_t)CALL("time.CalculateSpanBetween", U(&span), U(a), U(b)) == 0x18074u, "span across sources");
+    CHECK(CALL("time.CalculateSpanBetween", U(&span), U(a), U(b)) == 0, "span across sources");
     CHECK(CALL("time.Finalize", 0) == 0 && (uint8_t)CALL("time.IsInitialized", 0) == 0, "time finalize");
     printf("time: ToCalendarTimeInUtc/ToPosixTimeFromUtc round trip %d values %s; local %04d-%02d-%02d %02d:%02d zone %s "
            "offset %+d s; snapshot location %s\n", (int)(sizeof ts / sizeof *ts), rt_bad ? "FAILED" : "ok", local.year,
