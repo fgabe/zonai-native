@@ -24,6 +24,7 @@
 #include "cfg.h"
 #include "host.h"
 #include "hwaoi_scene_sharpness.h"
+#include "hwaoi_ui_edges.h"
 #include "nvn_api.h"
 #include "nvn_hmap.h"
 #include "nvn_geometry_control.h"
@@ -3543,6 +3544,50 @@ static int restart_for(const VkExec *ex, int prim, int itype) {
     return 0;
 }
 
+// The panels of the 2D layer above 1080p (hwaoi_ui_edges.h): binds a copy of the draw's vertices with the texture
+// coordinates inset and returns 1 with *base set for it. The next draw binds its own vertices again.
+static int ui_edges(VkExec *ex, const p_draw_idx *d, int *base) {
+    if (!RT_TARGET_HWAOI || !ex->has_vp || ex->vp[0][2] <= 1920 || d->itype != NVN_INDEX_TYPE_UNSIGNED_SHORT || d->count > 1536)
+        return 0;
+    const uint8_t *ctl, *code;
+    uint32_t len;
+    if (!bound_stage(ex, NVN_STAGE_VS, &ctl, &code, &len) || nvn2_origin(code) != 0xad561f1f1a8a3456ull) return 0;
+    va_st uv;
+    memcpy(&uv, &ex->pipe.vattr[1], sizeof uv);
+    uint32_t stride = ex->pipe.vstream[0].stride;
+    if (uv.fmt != NVN_FORMAT_RG32F || uv.stream || uv.offset + 8 > stride) return 0;
+    const uint16_t *ix = (const uint16_t *)(uintptr_t)d->ibuf;
+    VkMemSpan is, vs;
+    uint32_t n = (uint32_t)d->count / 6 * 4;
+    if (!vk_mem_resolve(d->ibuf, 2ull * (uint32_t)d->count, &is) || is.alloc) return 0;
+    int64_t first = (int64_t)ix[0] + d->base_vertex;
+    uint64_t at = ex->vbuf[0].address + (uint64_t)first * stride, bytes = (uint64_t)n * stride;
+    if (first < 0 || !n || !vk_mem_resolve(at, bytes, &vs) || vs.alloc) return 0;
+    uint32_t w = 0, h = 0;
+    view_t view;
+    int has_view;
+    uint64_t tex = ex->tex[NVN_STAGE_FS][0];
+    vk_texture_lock();
+    const VkTexImage *img = tex ? vk_texture_by_id_locked(&ex->tex_pool, (int)(tex & 0xfffff), &view, &has_view) : NULL;
+    if (img) w = img->width, h = img->height;
+    vk_texture_unlock();
+    uint8_t *copy = malloc(bytes);
+    if (!copy) rt_fatal("vk: out of memory");
+    memcpy(copy, (const void *)(uintptr_t)at, bytes);
+    int ok = hwaoi_ui_inset(ix, (uint32_t)d->count, copy, ix[0], stride, uv.offset, w, h);
+    if (ok) {
+        VkBuffer b;
+        VkDeviceSize o, size = bytes, step = stride;
+        memcpy(scratch(ex, bytes, &b, &o), copy, bytes);
+        vkCmdBindVertexBuffers2(ex->cb, 0, 1, &b, &o, &size, vk_pipeline_vertex_input_dynamic() ? NULL : &step);
+        ex->recorded++;
+        B.vb_valid = 0;
+        *base = -(int)ix[0];
+    }
+    free(copy);
+    return ok;
+}
+
 static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     c0_binst = (uint32_t)d->base_instance;
     static const uint32_t isize[3] = {1, 2, 4};
@@ -3574,7 +3619,9 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
         vk_mem_count(sp.cls, VK_MUSE_IB, bytes);
         VK_MEM_BOUND(sp);
     }
-    vkCmdDrawIndexed(ex->cb, (uint32_t)d->count, d->instances > 0 ? (uint32_t)d->instances : 1, 0, d->base_vertex,
+    int base = d->base_vertex;
+    ui_edges(ex, d, &base);
+    vkCmdDrawIndexed(ex->cb, (uint32_t)d->count, d->instances > 0 ? (uint32_t)d->instances : 1, 0, base,
                      (uint32_t)d->base_instance);
     ex->recorded++;
     VkCharDraw cd = {.count = (uint32_t)d->count, .instances = d->instances > 0 ? (uint32_t)d->instances : 1,

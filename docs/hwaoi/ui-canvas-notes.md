@@ -79,6 +79,16 @@ rt_dispatch logging indirect calls by return address (c->x[30]) gave the target 
 - Forcing the window draws' ortho to 2/1920 fixes the primitives but breaks text (output pixels): one producer has to
   change, which is what the af42dc patch does.
 
+## Lines at the joins of the panels above 1080p (2026-12-24)
+
+Panels (character pills, frames) are quads cut from texture sheets (vs origin ad561f1f1a8a3456; positions in vs c3, three
+rows a piece from c3[6]; vertices of 44 bytes, texture coordinates at 12). The pill's tiles are 20x20 texels with a
+2 texel gap on a 2048x1024 sheet. The middle strip stretches 20 texels over 85 pixels at 1440p, and corners no longer
+start on whole pixels: pixels within half a texel of a tile's border blended the empty gap in (border 46 -> 33, 23).
+`runtime/hwaoi_ui_edges.h`, from `ui_edges` in vk_exec_draw.c: for viewports wider than 1920 these draws take a copy of
+their vertices with every texture edge inside the sheet moved in by half a texel. At 1080p nothing changes, so the
+middle strip's one blended pixel there (about a third, by the same arithmetic) stays as in the original.
+
 ## Method
 
 Temporary probe in nvn_api_cmd.c: on draws into the window image (SetRenderTargets' color 0 one of the window's textures)
